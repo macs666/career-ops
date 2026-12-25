@@ -35,8 +35,9 @@ async function call(token, fetchImpl, url, method, body) {
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (res.ok) return res.json();
-  const text = (await res.text()).slice(0, 200);
-  const rate = /rateLimitExceeded|userRateLimitExceeded|quotaExceeded/.test(text);
+  const full = await res.text();
+  const text = full.slice(0, 200);
+  const rate = /rateLimitExceeded|userRateLimitExceeded|quotaExceeded/.test(full);
   if (res.status === 401 || (res.status === 403 && !rate)) throw new SheetsAuthError(`sheets API ${res.status}: ${text}`);
   throw new Error(`sheets API ${res.status}: ${text}`);
 }
@@ -54,7 +55,7 @@ export async function ensureTabs(sheetId, token, fetchImpl = fetch) {
   await batchWrite(sheetId, token, fetchImpl, missing.map((t) => ({ range: `${t}!A1`, values: [tabs[t]] })));
 }
 
-// Clear-then-write leaves a brief empty window; acceptable for a one-way mirror.
+// A failed write after the clear leaves the tab empty until the next successful sync; acceptable for a one-way mirror.
 export async function syncApplications(sheetId, token, trackerRows, fetchImpl = fetch) {
   await call(token, fetchImpl, `${API}/${sheetId}/values/${enc('Applications!A2:K')}:clear`, 'POST', {});
   if (!trackerRows.length) return;

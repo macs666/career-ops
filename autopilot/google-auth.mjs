@@ -18,10 +18,12 @@ export function authUrl(clientId, redirectUri, state) {
 
 function waitForCode(server, state) {
   return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out after 5 minutes waiting for Google consent; rerun the command')), 5 * 60 * 1000);
     server.on('request', (req, res) => {
       const q = new URL(req.url, 'http://127.0.0.1').searchParams;
       if (!q.has('code') && !q.has('error')) { res.writeHead(404).end(); return; }
       if (q.get('state') !== state) { res.writeHead(400).end('state mismatch'); return; }
+      clearTimeout(timer);
       res.end(q.has('code') ? 'Authorized. You can close this tab.' : 'Authorization failed.');
       q.has('code') ? resolve(q.get('code')) : reject(new Error(`consent error: ${q.get('error')}`));
     });

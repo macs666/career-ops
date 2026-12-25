@@ -119,3 +119,8 @@ test('403 rate/quota is a plain Error, other 403 is SheetsAuthError', async () =
   const quota = fake([[has('values'), resp(403, { error: { errors: [{ reason: 'rateLimitExceeded' }] } })]]);
   await assert.rejects(readMorning('S', 't', quota), (e) => !(e instanceof SheetsAuthError) && /403/.test(e.message));
 });
+
+test('quota 403 with a long message before reason is still a plain Error', async () => {
+  const body = { error: { message: 'x'.repeat(400), errors: [{ reason: 'rateLimitExceeded' }] } };
+  await assert.rejects(readMorning('S', 't', fake([[has('values'), resp(403, body)]])), (e) => !(e instanceof SheetsAuthError) && /403/.test(e.message));
+});
