@@ -465,3 +465,43 @@ test('morning: agent applies stop at the daily cap; finish by hand warns and con
   assert.ok(m.calls.logs.some((l) => /warning, 10 submissions already today/.test(l)));
   assert.equal(m.state.jobs[42].status, 'applied');
 });
+
+// ---- fix round 2 ----
+
+test('verifying an unconfirmed click as applied does not double-count; a finish row verified by hand counts 1', async () => {
+  const state = { jobs: { 7: { status: 'submitting' }, 9: { status: 'finish' } }, submittedByDay: { '2026-12-25': 1 } };
+  const { d } = fakes({ loadState: () => state, readPipeline: () => '' });
+  d.sheets.readMorning = async () => [qRow({ row_id: '7:verify-by-hand:a', type: 'verify by hand', your_answer: 'applied' })];
+  await runScheduled({}, d);
+  assert.equal(state.jobs[7].status, 'applied');
+  assert.equal(state.submittedByDay['2026-12-25'], 1);
+  d.sheets.readMorning = async () => [qRow({ row_id: '9:verify-by-hand:c', type: 'verify by hand', your_answer: 'applied' })];
+  await runScheduled({}, d);
+  assert.equal(state.submittedByDay['2026-12-25'], 2);
+});
+
+test('morning agent apply counts at launch, in the same save as submitting, even when it fails', async () => {
+  const m = morningFakes([agentRow], '');
+  const saves = [];
+  m.d.saveState = (s) => saves.push(structuredClone(s));
+  m.d.runClaude = async () => { assert.equal(saves.at(-1).jobs[43].status, 'submitting'); assert.equal(saves.at(-1).submittedByDay['2026-12-25'], 1); return { ok: false, text: 'crash' }; };
+  await main(['morning'], m.d);
+  assert.equal(m.state.jobs[43].status, 'needs check');
+  assert.equal(m.state.submittedByDay['2026-12-25'], 1);
+
+  const ok = morningFakes([agentRow], '');
+  ok.d.runClaude = async () => ({ ok: true, text: 'Thank you for applying\nSUBMITTED' });
+  await main(['morning'], ok.d);
+  assert.equal(ok.state.submittedByDay['2026-12-25'], 1, 'success does not count a second time');
+});
+
+test('"Resume PDF missing" holds the job (no-pdf) and the next run re-gates it once a PDF exists', async () => {
+  const state = { jobs: {}, submittedByDay: {} };
+  const first = fakes({ loadState: () => state, readPipeline: () => pipeline(1), readJob: passJob, tailorPdf: async () => ({ ok: false, error: 'x' }) });
+  await runScheduled({}, first.d);
+  assert.deepEqual([state.jobs['101'].status, state.jobs['101'].reason], ['held', 'no-pdf']);
+  const next = fakes({ loadState: () => state, readPipeline: () => '', readJob: passJob, tailorPdf: async () => ({ ok: false, error: 'x' }), basePdf: () => '/base.pdf' });
+  next.d.env = {}; // no Sheet: the re-gate must not depend on it
+  await runScheduled({}, next.d);
+  assert.deepEqual(next.calls.applied, ['101']);
+});

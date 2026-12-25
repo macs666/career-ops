@@ -136,6 +136,7 @@ test('greenhouse success: submitting saved before click, then set-status, report
   assert.equal(r.outcome, 'applied');
   assert.equal(page.clicks, 1);
   assert.equal(savedAtClick.jobs['042'].status, 'submitting');
+  assert.equal(savedAtClick.submittedByDay['2026-12-25'], 1, 'counted in the same write as submitting');
   assert.deepEqual(calls.setStatus, [['042', 'autopilot 2026-12-25']]);
   assert.match(calls.written, /## Application Answers/);
   assert.match(calls.written, /\*\*State:\*\* submitted/);
@@ -300,4 +301,14 @@ test('state round-trips atomically and creates the directory', () => {
   writeFileSync(p, '{broken');
   assert.throws(() => loadState(p));
   assert.ok(readFileSync(p, 'utf8'));
+});
+
+test('unconfirmed greenhouse click counts 1 toward the daily cap at click time', async () => {
+  let savedAtClick;
+  const page = fakePage({ onClick: () => { savedAtClick = calls.saveState.at(-1); } });
+  const { d, calls } = deps(page, [field('First Name')], { detectSuccess: async () => false });
+  const r = await applyJob(job(), d);
+  assert.equal(r.outcome, 'verify');
+  assert.equal(savedAtClick.submittedByDay['2026-12-25'], 1);
+  assert.equal(calls.saveState.at(-1).submittedByDay['2026-12-25'], 1);
 });

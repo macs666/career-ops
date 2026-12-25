@@ -149,6 +149,9 @@ export async function applyJob(job, opts = {}) {
     }
     if (dryRun) return { outcome: 'dry-run', morningRows: [] };
 
+    // Counted at the click, in the same write as 'submitting': a crash after the click still counts toward the cap.
+    const today = localToday(now());
+    state.submittedByDay[today] = (state.submittedByDay[today] ?? 0) + 1;
     setJob('submitting', { answers });
     clicked = true;
     await submit.click({ timeout: 10000 });
@@ -167,7 +170,6 @@ export async function applyJob(job, opts = {}) {
       const filled = resolved.filter((r) => !skipped.includes(r));
       writeReport(job.reportPath, upsertApplicationAnswersSection(readReport(job.reportPath), snapshot(filled, date)));
     } catch (e) { problems.push(`report (${e.message})`); }
-    state.submittedByDay[date] = (state.submittedByDay[date] ?? 0) + 1;
     setJob('applied', { answers });
     if (!problems.length) return { outcome: 'applied', morningRows: [] };
     return {
