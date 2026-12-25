@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Autopilot orchestrator.
-//   node autopilot/run.mjs [--dry-run]   scheduled run (launchd): morning ingest → scan → screen → triage → evaluate → gates → apply → Sheet
+//   node autopilot/run.mjs [--dry-run] [--max-submit N]   scheduled run (launchd): morning ingest → scan → screen → triage → evaluate → gates → apply → Sheet
 //   node autopilot/run.mjs morning       interactive: finish & submit rows and agent applies for rows with Go set
 // Everything external goes through a `deps` object (defaultDeps below) so tests run on fakes.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -28,19 +28,23 @@ import { profileRef } from '../web/src/lib/core/profile-path.mjs';
 import { readProfileMemory } from '../web/src/lib/profile-memory.mjs';
 import { setInboxSkip } from '../web/src/lib/inbox-skip.mjs';
 import { addAnswer, isLegalQuestion, loadBank, normalizeQuestion, saveBank } from './answer-bank.mjs';
-import { evaluateGates, isRemoteAnywhere } from './gates.mjs';
+import { DAILY_CAP, evaluateGates, isRemoteAnywhere } from './gates.mjs';
 import { runClaude } from './claude.mjs';
 import * as sheets from './sheets.mjs';
 import { loadState, saveState } from './state.mjs';
-import { applyJob, labelOf } from './apply-job.mjs';
+import { applyJob, formUrl, labelOf, stripReaskPrefix } from './apply-job.mjs';
 import * as form from './form.mjs';
 
 const MAX_EVALS = 15;
-const DAILY_CAP = 10; // same as gates.mjs
 const LOCK_STALE_MS = 6 * 3600e3;
 const PDF_MISSING = 'Resume PDF missing';
 const LOCK = 'data/autopilot/run.lock';
-const USAGE = 'Usage: node autopilot/run.mjs [--dry-run]\n       node autopilot/run.mjs morning';
+const USAGE = 'Usage: node autopilot/run.mjs [--dry-run] [--max-submit N]   (N: 0-10, default 10)\n       node autopilot/run.mjs morning';
+// Statuses that mean an application is out or about to be: they count for the 90-day cooldown like a tracker row.
+const IN_FLIGHT = new Set(['submitting', 'applied', 'finish', 'agent', 'needs check']);
+const REMOTE_LINE = `
+
+Autopilot addition: put this line in the report header, after the **URL:** line, exactly as \`**Remote-anywhere:** yes\` or \`**Remote-anywhere:** no\`. Write yes only if the role is fully remote with no country, region or timezone restriction; otherwise, or if unclear, write no.`;
 const tail = (s) => String(s ?? '').trim().slice(-300);
 
 // ---- pure helpers (exported for tests) ----
@@ -61,19 +65,24 @@ function remoteCell(md) {
   return cell ? { cell, head: cell.split(/[.;(“"]/)[0] } : null;
 }
 
-// The evaluator's own verdict: remote AND global/worldwide/anywhere, with no qualifier. Unclear = false.
+// The evaluator's own verdict: its `**Remote-anywhere:** yes|no` header line when present (a Geo-mismatch
+// warning still wins), else remote AND global/worldwide/anywhere in the Remote row, with no qualifier. Unclear = false.
 export function reportSaysRemoteAnywhere(md) {
   if (/⚠️\s*\*\*Geo-mismatch/.test(md)) return false;
+  const line = String(md ?? '').match(/^\*\*Remote-anywhere:\*\*\s*(yes|no)\b/mi);
+  if (line) return line[1].toLowerCase() === 'yes';
   const r = remoteCell(md);
   return !!r && /\b(global|globally|worldwide|anywhere)\b/i.test(r.head) && isRemoteAnywhere(r.head, r.cell);
 }
 
 // "Why Acme?", "Why this role?", or a salary for this posting: saved to that job only, never the global bank.
 export function isJobSpecificQuestion(question, company) {
-  const q = String(question ?? '').toLowerCase();
-  const c = String(company ?? '').trim().toLowerCase();
-  const esc = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const named = c.length >= 3 && new RegExp(`(^|[^\\p{L}\\p{N}])${esc}($|[^\\p{L}\\p{N}])`, 'u').test(q); // whole-word company name
+  const raw = String(question ?? '');
+  const q = raw.toLowerCase();
+  const c = String(company ?? '').trim();
+  // Whole word, case-sensitive (as written or all caps): company "Scale" is not "on a scale of 1-5".
+  const named = c.length >= 3 && [c, c.toUpperCase()].some((name) => new RegExp(
+    `(^|[^\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u').test(raw));
   return named
     || /\bwhy\b.*\b(us|company|role|position|team|join|here|work (at|for|with))\b/.test(q)
     || /salary|compensation|pay expectation/.test(q);
@@ -90,8 +99,11 @@ function takeLock(path, d) {
   let held = null;
   try { held = JSON.parse(readFileSync(path, 'utf8')); } catch { /* unreadable = stale */ }
   const fresh = d.now() - Date.parse(held?.started) < LOCK_STALE_MS; // a reused PID can't pin the lock forever
-  if (held?.pid && d.isAlive(held.pid) && fresh) return false;
-  if (held?.pid && d.isAlive(held.pid)) d.log('stale lock taken over');
+  if (held?.pid && d.isAlive(held.pid)) {
+    if (String(d.commandOf(held.pid) ?? '').includes('autopilot/run.mjs')) return false; // a live autopilot run, however old
+    if (fresh) return false;
+    d.log('stale lock taken over');
+  }
   // ponytail: read-then-overwrite takeover can race two starters on one dead lock; launchd never starts two at once.
   writeFileSync(path, mine);
   return true;
@@ -135,7 +147,6 @@ const markDone = (ctx, url) => (ctx.dryRun ? null : ctx.d.markPipelineDone(url).
 // Step 2. Bank first, then markMorningDone: a failed bank write leaves the rows open for next run.
 async function ingestMorning(rows, ctx) {
   const { d, state, bank, dryRun, sheet } = ctx;
-  const answered = new Set();
   const done = [];
   const verify = [];
   let bankChanged = false;
@@ -143,17 +154,17 @@ async function ingestMorning(rows, ctx) {
     if (row.state === 'done') continue;
     const n = String(row.row_id).split(':')[0];
     const ans = String(row.your_answer ?? '').trim();
-    if (row.type === 'question' && ans && row.question !== PDF_MISSING) { // Go with an empty answer never accepts `suggested`
-      const legal = isLegalQuestion(row.question);
-      if (isJobSpecificQuestion(row.question, row.company)) {
-        (state.jobAnswers[n] ??= {})[normalizeQuestion(row.question)] = ans;
+    const question = stripReaskPrefix(row.question); // a re-asked row carries a reason prefix
+    if (row.type === 'question' && ans && question !== PDF_MISSING) { // Go with an empty answer never accepts `suggested`
+      const legal = isLegalQuestion(question);
+      if (isJobSpecificQuestion(question, row.company)) {
+        (state.jobAnswers[n] ??= {})[normalizeQuestion(question)] = ans;
         d.log(`morning: #${n} job-specific answer saved`);
       } else {
-        addAnswer(bank, { question: row.question, answer: ans, kind: legal ? 'legal' : 'fact' });
+        addAnswer(bank, { question, answer: ans, kind: legal ? 'legal' : 'fact' });
         bankChanged = true;
         d.log(`morning: #${n} answer saved to the bank (${legal ? 'legal' : 'fact'})`);
       }
-      answered.add(n);
       done.push(row.row_id);
     } else if (row.type === 'verify by hand' && /^(not )?applied$/i.test(ans)) {
       verify.push({ id: row.row_id, n, applied: ans.toLowerCase() === 'applied' });
@@ -161,7 +172,7 @@ async function ingestMorning(rows, ctx) {
   }
   if (dryRun) {
     d.log(`dry run: would save ${done.length} Morning answer(s) and settle ${verify.length} verify row(s)`);
-    return answered;
+    return;
   }
   if (bankChanged) d.saveBank(bank);
   d.saveState(state);
@@ -174,19 +185,19 @@ async function ingestMorning(rows, ctx) {
     } catch (e) { d.log(`morning: #${v.n} verify failed: ${e.message}`); }
   }
   if (done.length) await d.sheets.markMorningDone(sheet.id, sheet.token, done);
-  return answered;
 }
 
-// Held jobs that got an answer this run and now have every unresolved question answered,
-// plus jobs held for a missing PDF (re-gated every run until one exists).
-function requeueHeld(state, bank, answered) {
+// Held jobs whose every unresolved question now has an answer (bank or job-specific), whenever it arrived,
+// plus jobs held for a missing PDF (re-gated every run until one exists). A fill failure is never retried:
+// its verify row may already have sent the user to apply by hand.
+function requeueHeld(state, bank) {
   const known = (n, label) => {
     const q = normalizeQuestion(label);
     return bank.entries.some((e) => e.canonical_question === q || e.aliases?.includes(q)) || state.jobAnswers[n]?.[q] != null;
   };
   return Object.entries(state.jobs)
-    .filter(([n, j]) => j.status === 'held'
-      && (j.reason === 'no-pdf' || (answered.has(n) && (j.unresolved ?? []).every((l) => known(n, l)))))
+    .filter(([n, j]) => j.status === 'held' && j.reason !== 'fill-failed'
+      && (j.reason === 'no-pdf' || (j.unresolved ?? []).every((l) => known(n, l))))
     .map(([n]) => n);
 }
 
@@ -256,7 +267,7 @@ const langOf = (d) => ({ output: d.profile?.language?.output ?? 'en', modesDir: 
 // One evaluation → report number, null (failed, logged) or STOP (usage limit).
 async function evaluateOne(job, ctx, lang) {
   const { d, state, today } = ctx;
-  const prompt = buildPrompt({ kind: 'evaluate', input: job.url, memory: d.memory(), today, lang, codeRoot: d.codeRoot, profile: profileRef(d.dataRoot) });
+  const prompt = buildPrompt({ kind: 'evaluate', input: job.url, memory: d.memory(), today, lang, codeRoot: d.codeRoot, profile: profileRef(d.dataRoot) }) + REMOTE_LINE;
   const r = await d.runClaude({ prompt, kind: 'evaluate', timeoutMs: 900000 });
   if (r.limitHit) { d.log('claude usage limit hit: evaluations stop, the rest stay queued'); return STOP; }
   const envelope = parseReportEnvelope(r.text);
@@ -359,12 +370,20 @@ async function gateAndApply(n, ctx) {
   const { d, state, bank, dryRun, today } = ctx;
   const job = d.readJob(n);
   if (!job) { d.log(`#${n}: report not found`); return; }
-  const trackerRows = d.readTracker().map((r) => ({ company: r.company, status: r.status, date: r.date }));
+  const tracker = d.readTracker();
+  if (!tracker) { d.log(`#${n} ${job.company}: tracker unreadable, 90-day cooldown cannot be checked; not applying this run`); return; }
+  // Tracker rows by the date they moved to Applied, plus jobs this autopilot already has out (or about to be).
+  const trackerRows = [
+    ...tracker.map((r) => ({ company: r.company, status: r.status, date: r.applied || r.date })),
+    ...Object.entries(state.jobs).filter(([k, j]) => k !== String(n) && IN_FLIGHT.has(j.status))
+      .map(([k, j]) => ({ company: j.company ?? d.readJob(k)?.company ?? '', status: 'applied', date: today })),
+  ];
+  const blacklisted = await d.blacklistEntry(job.company, job.applyUrl);
   // Scan's location cell; when the board gave none, the evaluator's Remote row.
   const location = state.meta[n]?.location || remoteCell(job.markdown)?.head || '';
   const { reasons } = evaluateGates(
     { company: job.company, score: job.score, location, jdText: job.jdText },
-    { trackerRows, today, submittedToday: state.submittedByDay[today] ?? 0 },
+    { trackerRows, today, submittedToday: state.submittedByDay[today] ?? 0, dailyCap: ctx.dailyCap, blacklist: blacklisted ? [job.company] : [] },
   );
   if (!reportSaysRemoteAnywhere(job.markdown)) reasons.push('report: location not remote-anywhere');
   if (reasons.length) {
@@ -376,7 +395,7 @@ async function gateAndApply(n, ctx) {
   if (!cvPdfPath) {
     d.log(`#${n} ${job.company}: no CV PDF (tailoring failed, no base CV); not applying`);
     if (!dryRun) { state.jobs[n] = { status: 'held', reason: 'no-pdf', unresolved: [], updated: d.now().toISOString() }; d.saveState(state); }
-    ctx.newRows.push({ row_id: `${n}:question:resume-pdf-missing`, type: 'question', company: job.company, role: job.role, question: PDF_MISSING, suggested: '', your_answer: '', go: '', state: 'open' });
+    queueRows(ctx, [{ row_id: `${n}:question:resume-pdf-missing`, type: 'question', company: job.company, role: job.role, question: PDF_MISSING, suggested: '', your_answer: '', go: '', state: 'open' }]);
     return;
   }
   job.cvPdfPath = cvPdfPath;
@@ -390,7 +409,15 @@ async function gateAndApply(n, ctx) {
     saveBank: (b) => d.saveBank({ entries: b.entries.filter((e) => !e.jobOnly) }),
   });
   d.log(`#${n} ${job.company}: ${r.outcome}${r.error ? ` (${r.error})` : ''}`);
-  ctx.newRows.push(...r.morningRows);
+  queueRows(ctx, r.morningRows);
+}
+
+// Morning rows are kept in state until an upsert succeeds, so a failed Sheet sync loses none of them.
+function queueRows(ctx, rows) {
+  ctx.newRows.push(...rows);
+  if (ctx.dryRun || !rows.length) return;
+  for (const r of rows) ctx.state.pendingMorning[r.row_id] = r;
+  ctx.d.saveState(ctx.state);
 }
 
 const toSheetRow = (r) => ({
@@ -399,41 +426,47 @@ const toSheetRow = (r) => ({
   lastUpdate: r.applied || r.date, notes: r.notes,
 });
 
-async function syncSheet(ctx, sheet) {
-  const { d, dryRun, newRows } = ctx;
+async function syncSheet(ctx) {
+  const { d, dryRun, newRows, state } = ctx;
   if (dryRun) {
     for (const r of newRows) d.log(`dry run: would upsert Morning row ${r.row_id} [${r.type}] ${r.company}: ${String(r.question).slice(0, 120)}`);
     d.log('dry run: Sheet not written');
     return;
   }
   try {
-    sheet ??= await connectSheet(d);
+    const sheet = await connectSheet(d); // fresh token: the start-of-run one can expire during evaluations
     if (!sheet) return;
     await d.sheets.ensureTabs(sheet.id, sheet.token);
-    await d.sheets.syncApplications(sheet.id, sheet.token, d.readTracker().map(toSheetRow));
-    if (newRows.length) await d.sheets.upsertMorning(sheet.id, sheet.token, newRows);
-    d.log(`sheet synced (${newRows.length} Morning row(s))`);
+    const pending = Object.values(state.pendingMorning);
+    if (pending.length) {
+      await d.sheets.upsertMorning(sheet.id, sheet.token, pending);
+      for (const r of pending) delete state.pendingMorning[r.row_id];
+      d.saveState(state);
+    }
+    const tracker = d.readTracker();
+    if (tracker) await d.sheets.syncApplications(sheet.id, sheet.token, tracker.map(toSheetRow));
+    else d.log('sheet: tracker unreadable, Applications tab left as is');
+    d.log(`sheet synced (${pending.length} Morning row(s))`);
   } catch (e) {
     d.log(`sheet sync failed${e instanceof sheets.SheetsAuthError ? ' (auth: re-run autopilot/google-auth.mjs)' : ''}: ${e.message}`);
   }
 }
 
-export function runScheduled({ dryRun = false } = {}, d) {
+export function runScheduled({ dryRun = false, maxSubmit = DAILY_CAP } = {}, d) {
   return withLock(d, async () => {
     d.log(`run start${dryRun ? ' (dry run)' : ''}`);
     const state = d.loadState();
-    state.meta ??= {}; state.jobAnswers ??= {}; state.triage ??= {};
-    const ctx = { d, state, bank: d.loadBank(), dryRun, today: localToday(d.now()), newRows: [] };
+    state.meta ??= {}; state.jobAnswers ??= {}; state.triage ??= {}; state.pendingMorning ??= {};
+    const ctx = { d, state, bank: d.loadBank(), dryRun, today: localToday(d.now()), newRows: [], dailyCap: maxSubmit };
     const tmp = mkdtempSync(join(tmpdir(), 'autopilot-'));
     try {
       let sheet = null;
       try { sheet = await connectSheet(d); } catch (e) { d.log(`sheet: ${e.message}`); }
-      let answered = new Set();
       if (sheet) {
-        try { answered = await ingestMorning(await d.sheets.readMorning(sheet.id, sheet.token), { ...ctx, sheet }); }
+        try { await ingestMorning(await d.sheets.readMorning(sheet.id, sheet.token), { ...ctx, sheet }); }
         catch (e) { d.log(`morning ingest failed: ${e.message}`); }
       }
-      const requeue = requeueHeld(state, ctx.bank, answered);
+      const requeue = requeueHeld(state, ctx.bank);
 
       const scan = await d.script('scan.mjs', dryRun ? ['--dry-run', '--quiet'] : ['--quiet']);
       if (scan.code !== 0) d.log(`scan exited ${scan.code}: ${tail(scan.stderr)}`);
@@ -443,7 +476,7 @@ export function runScheduled({ dryRun = false } = {}, d) {
         try { await gateAndApply(n, ctx); } catch (e) { d.log(`#${n}: ${e.message}`); }
       }
       if (!dryRun) d.saveState(state);
-      await syncSheet(ctx, sheet);
+      await syncSheet(ctx);
       d.log('run done');
       return 0;
     } finally { rmSync(tmp, { recursive: true, force: true }); }
@@ -466,7 +499,7 @@ async function finishByHand(row, n, ctx, sheet) {
   const browser = await d.launchHeaded();
   try {
     const page = await browser.newPage();
-    await page.goto(job.applyUrl, { waitUntil: 'load', timeout: 60000 });
+    await page.goto(formUrl(job.applyUrl), { waitUntil: 'load', timeout: 60000 });
     const fields = await d.readFields(page);
     const resolved = fields.filter((f) => Object.hasOwn(answers, labelOf(f))).map((f) => ({ field: f, value: answers[labelOf(f)] }));
     await d.fillFields(page, resolved, { vendor: atsVendorOf(job.applyUrl) });
@@ -519,6 +552,7 @@ export function runMorning(d) {
       if (SETTLED.has(status) || SETTLED.has(String(row.state).trim())) { d.log(`morning: #${n} already ${status || row.state}; not submitting again`); continue; }
       const atCap = (ctx.state.submittedByDay[ctx.today] ?? 0) >= DAILY_CAP;
       try {
+        sheet.token = await d.sheets.token(d.env); // fresh per row: an agent apply can outlast the token
         if (row.type === 'finish & submit') {
           if (atCap) d.log(`morning: warning, ${DAILY_CAP} submissions already today; continuing because you click Submit yourself`);
           await finishByHand(row, n, ctx, sheet);
@@ -560,7 +594,7 @@ function readTracker() {
     const colmap = resolveColumns(lines);
     return lines.map((l) => parseTrackerRow(l, colmap)).filter(Boolean)
       .map((r) => ({ ...r, applied: /^applied$/i.test(r.status) ? applied.get(String(r.num)) ?? '' : '' }));
-  } catch { return []; }
+  } catch { return null; } // unreadable: callers fail closed
 }
 
 const readJobFrom = (dataRoot) => (n) => {
@@ -608,6 +642,12 @@ export function defaultDeps() {
       markMorningDone: (id, token, ids, value) => sheets.markMorningDone(id, token, ids, fetch, value),
     },
     script: nodeScript(codeRoot, dataRoot),
+    commandOf: (pid) => { try { return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }); } catch { return ''; } },
+    // Same file and matching as scan admission (company name, or a domain-scoped row against the URL).
+    blacklistEntry: async (company, url) => {
+      const { findBlacklistEntry, loadBlacklist } = await import('../scan.mjs');
+      return findBlacklistEntry(loadBlacklist(join(dataRoot, 'data/blacklist.md')), company, url);
+    },
     runClaude,
     persist: ({ markdown, url, today }) => persistEvaluation({ spawnFn: spawn, execPath: process.execPath, root: dataRoot, coreRoot: codeRoot, markdown, url, today }),
     readPipeline: () => { try { return readFileSync(pipelinePath, 'utf8'); } catch { return ''; } },
@@ -627,10 +667,22 @@ export function defaultDeps() {
   };
 }
 
+// [--dry-run] [--max-submit N]: N is an integer 0-10 (above 10 clamps to 10). Null = bad arguments.
+export function parseArgs(argv) {
+  const out = { dryRun: false, maxSubmit: DAILY_CAP };
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--dry-run') out.dryRun = true;
+    else if (argv[i] === '--max-submit' && /^\d+$/.test(argv[i + 1] ?? '')) out.maxSubmit = Math.min(DAILY_CAP, Number(argv[++i]));
+    else return null;
+  }
+  return out;
+}
+
 export async function main(argv = process.argv.slice(2), deps) {
   if (argv.length === 1 && argv[0] === 'morning') return runMorning(deps ?? defaultDeps());
-  if (argv.some((a) => a !== '--dry-run')) { console.error(USAGE); return 2; }
-  return runScheduled({ dryRun: argv.includes('--dry-run') }, deps ?? defaultDeps());
+  const opts = parseArgs(argv);
+  if (!opts) { console.error(USAGE); return 2; }
+  return runScheduled(opts, deps ?? defaultDeps());
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

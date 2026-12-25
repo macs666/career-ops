@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  main, runScheduled, runMorning, parseTriage, reportSaysRemoteAnywhere, isJobSpecificQuestion, livenessVerdict,
+  main, runScheduled, runMorning, parseTriage, reportSaysRemoteAnywhere, isJobSpecificQuestion, livenessVerdict, parseArgs,
 } from '../run.mjs';
 import { SheetsAuthError } from '../sheets.mjs';
 
@@ -39,6 +39,8 @@ function fakes(over = {}) {
     dataRoot, codeRoot: '/code', env: { AUTOPILOT_SHEET_ID: 'S' }, profile: {},
     now: () => new Date('2026-12-25T10:00:00'),
     isAlive: () => false,
+    commandOf: () => '',
+    blacklistEntry: async () => null,
     log: (m) => calls.logs.push(m),
     loadState: () => ({ jobs: {}, submittedByDay: {} }),
     saveState: () => { calls.saveState++; },
@@ -504,4 +506,136 @@ test('"Resume PDF missing" holds the job (no-pdf) and the next run re-gates it o
   next.d.env = {}; // no Sheet: the re-gate must not depend on it
   await runScheduled({}, next.d);
   assert.deepEqual(next.calls.applied, ['101']);
+});
+
+// ---- final fix wave ----
+
+test('C1: a failed Morning upsert keeps the rows in state; the next run upserts them and clears', async () => {
+  const state = { jobs: {}, submittedByDay: {} };
+  const first = fakes({ loadState: () => state, readPipeline: () => pipeline(1), readJob: passJob });
+  first.d.sheets.upsertMorning = async () => { throw new Error('sheet down'); };
+  await runScheduled({}, first.d);
+  assert.deepEqual(Object.keys(state.pendingMorning), ['101:question:abc']);
+  assert.ok(first.calls.logs.some((l) => /sheet sync failed.*sheet down/.test(l)));
+
+  const tokens = [];
+  const next = fakes({ loadState: () => state, readPipeline: () => '' });
+  next.d.sheets.token = async () => { tokens.push(`tok${tokens.length}`); return tokens.at(-1); };
+  let upsertToken;
+  next.d.sheets.upsertMorning = async (id, t, rows) => { upsertToken = t; next.calls.upsert.push(...rows); };
+  await runScheduled({}, next.d);
+  assert.deepEqual(next.calls.upsert.map((r) => r.row_id), ['101:question:abc']);
+  assert.deepEqual(state.pendingMorning, {});
+  assert.equal(tokens.length, 2, 'a fresh token for the end-of-run sync');
+  assert.equal(upsertToken, 'tok1');
+});
+
+test('C1: dry run never writes pending Morning rows', async () => {
+  const state = { jobs: {}, submittedByDay: {} };
+  const { d } = fakes({ loadState: () => state, readPipeline: () => '' });
+  await runScheduled({ dryRun: true }, d);
+  assert.deepEqual(state.pendingMorning, {});
+});
+
+test('C1: morning fetches a fresh token before each row', async () => {
+  const m = morningFakes([agentRow, finishRow], 'done');
+  let n = 0;
+  m.d.sheets.token = async () => `tok${n++}`;
+  const used = [];
+  m.d.sheets.markMorningDone = async (id, t) => { used.push(t); };
+  m.d.runClaude = async () => ({ ok: true, text: 'Thank you for applying\nSUBMITTED' });
+  await main(['morning'], m.d);
+  assert.deepEqual(used, ['tok1', 'tok2']);
+});
+
+test('I2: a held job whose answers are all in the bank is re-queued even with no answer this run; fill failures are not', async () => {
+  const bank = { entries: [{ id: 'np', canonical_question: 'notice period', aliases: [], answer: '30 days', kind: 'fact' }] };
+  const state = { jobs: { 50: { status: 'held', unresolved: ['Notice period?'] }, 51: { status: 'held', reason: 'fill-failed', unresolved: ['Notice period?'] }, 52: { status: 'held', unresolved: ['Why Acme?'] } }, submittedByDay: {} };
+  const { d, calls } = fakes({ loadBank: () => bank, loadState: () => state, readPipeline: () => '', readJob: passJob });
+  await runScheduled({}, d);
+  assert.deepEqual(calls.applied, ['50']);
+});
+
+test('I3: in-flight autopilot jobs and the Applied date count for the 90-day cooldown', async () => {
+  const run = async (over) => { const f = fakes({ readPipeline: () => pipeline(1), readJob: (n) => ({ ...passJob(n), company: 'Acme' }), ...over }); await runScheduled({}, f.d); return f; };
+  for (const status of ['finish', 'agent', 'submitting', 'needs check']) {
+    const f = await run({ loadState: () => ({ jobs: { 7: { status, company: 'Acme' } }, submittedByDay: {} }) });
+    assert.deepEqual(f.calls.applied, [], status);
+    assert.ok(f.calls.scripts.some(([n, ...a]) => n === 'set-status.mjs' && a.some((x) => /90 days/.test(x))), status);
+  }
+  const legacy = await run({ loadState: () => ({ jobs: { 7: { status: 'finish' } }, submittedByDay: {} }) }); // no company stored: read from the report
+  assert.deepEqual(legacy.calls.applied, []);
+  const tracked = await run({ readTracker: () => [{ company: 'Acme', status: 'Applied', date: '2026-01-01', applied: '2026-12-01' }] });
+  assert.deepEqual(tracked.calls.applied, []);
+  const unreadable = await run({ readTracker: () => null });
+  assert.deepEqual(unreadable.calls.applied, []);
+  assert.ok(unreadable.calls.logs.some((l) => /tracker unreadable.*not applying/.test(l)));
+});
+
+test('blacklist: a blacklisted company fails the gates', async () => {
+  let asked;
+  const { d, calls } = fakes({ readPipeline: () => pipeline(1), readJob: passJob, blacklistEntry: async (c, u) => { asked = [c, u]; return { company: 'C101' }; } });
+  await runScheduled({}, d);
+  assert.deepEqual(asked, ['C101', 'u']);
+  assert.deepEqual(calls.applied, []);
+  assert.ok(calls.scripts.some(([n, ...a]) => n === 'set-status.mjs' && a.some((x) => /blacklist/.test(x))));
+});
+
+test('I5: finish by hand opens the Lever form, not the posting', async () => {
+  const { d, page } = morningFakes([finishRow], 'skip');
+  d.readJob = (n) => ({ ...passJob(n), applyUrl: 'https://jobs.lever.co/acme/abc' });
+  page.goto = async (u) => { page.went = u; };
+  await main(['morning'], d);
+  assert.equal(page.went, 'https://jobs.lever.co/acme/abc/apply');
+});
+
+test('I6: evaluate prompt asks for the Remote-anywhere line; the line decides, else the Remote row', async () => {
+  let prompt;
+  const { d } = fakes({ readPipeline: () => pipeline(1), runClaude: async (a) => { if (a.kind === 'evaluate') prompt = a.prompt; return { ok: true, text: ENVELOPE, limitHit: false }; } });
+  await runScheduled({}, d);
+  assert.match(prompt, /\*\*Remote-anywhere:\*\* yes`.*\*\*Remote-anywhere:\*\* no`/s);
+  const withLine = (v, remote) => REPORT(4.5, remote).replace(/(\*\*URL:\*\*.*\n)/, `$1**Remote-anywhere:** ${v}\n`);
+  assert.equal(reportSaysRemoteAnywhere(withLine('no', 'Fully remote, global')), false);
+  assert.equal(reportSaysRemoteAnywhere(withLine('yes', 'Remote')), true);
+  assert.equal(reportSaysRemoteAnywhere(REPORT(4.5, 'Fully remote, global')), true);
+  assert.equal(reportSaysRemoteAnywhere(REPORT(4.5, 'Remote')), false);
+});
+
+test('I7: a live autopilot run keeps the lock however old; another live process loses it after 6h', async () => {
+  const { d, calls, dataRoot } = fakes({ isAlive: () => true, commandOf: () => '/usr/local/bin/node /x/career-ops/autopilot/run.mjs\n' });
+  mkdirSync(join(dataRoot, 'data/autopilot'), { recursive: true });
+  writeFileSync(lockPath(dataRoot), JSON.stringify({ pid: 999999, started: '2026-12-24T01:00:00' }));
+  assert.equal(await runScheduled({}, d), 0);
+  assert.ok(calls.logs.includes('locked'));
+  assert.equal(calls.scripts.length, 0);
+  const other = fakes({ isAlive: () => true, commandOf: () => '/Applications/Safari.app/Contents/MacOS/Safari' });
+  mkdirSync(join(other.dataRoot, 'data/autopilot'), { recursive: true });
+  writeFileSync(lockPath(other.dataRoot), JSON.stringify({ pid: 999999, started: '2026-12-25T09:00:00' }));
+  await runScheduled({}, other.d);
+  assert.ok(other.calls.logs.includes('locked'), 'within 6h another live process still holds it');
+});
+
+test('--max-submit: integer 0-10, clamps above 10, sets the daily cap for the run', async () => {
+  assert.deepEqual(parseArgs([]), { dryRun: false, maxSubmit: 10 });
+  assert.deepEqual(parseArgs(['--max-submit', '3', '--dry-run']), { dryRun: true, maxSubmit: 3 });
+  assert.deepEqual(parseArgs(['--max-submit', '0']), { dryRun: false, maxSubmit: 0 });
+  assert.deepEqual(parseArgs(['--max-submit', '25']), { dryRun: false, maxSubmit: 10 });
+  for (const bad of [['--max-submit'], ['--max-submit', '-1'], ['--max-submit', '2.5'], ['--max-submit', 'x']]) assert.equal(parseArgs(bad), null, bad.join(' '));
+  const { d, calls } = fakes({ readPipeline: () => pipeline(1), readJob: passJob });
+  assert.equal(await main(['--max-submit', '0'], d), 0);
+  assert.deepEqual(calls.applied, []);
+  assert.ok(calls.scripts.some(([n, ...a]) => n === 'set-status.mjs' && a.some((x) => /daily cap of 0/.test(x))));
+});
+
+test('company match is case-sensitive: "Scale" is not "on a scale of 1-5"', () => {
+  assert.equal(isJobSpecificQuestion('On a scale of 1-5, rate your SQL', 'Scale'), false);
+  assert.equal(isJobSpecificQuestion('What excites you about Scale?', 'Scale'), true);
+});
+
+test('a re-asked question is saved to the bank without its reason prefix', async () => {
+  const bank = { entries: [] };
+  const { d } = fakes({ loadBank: () => bank });
+  d.sheets.readMorning = async () => [qRow({ question: "Answer didn't match an option — Country", your_answer: 'India' })];
+  await runScheduled({}, d);
+  assert.equal(bank.entries[0].canonical_question, 'country');
 });
