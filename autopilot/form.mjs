@@ -189,7 +189,8 @@ const CONTACT = [
   [/^(current )?location( \(city\))?$|^city$/, (c) => c.location],
 ];
 // Only policy/data acknowledgements; "I confirm I have 5 years of X" is a factual claim, not consent.
-const CONSENT_RE = /privacy|terms|policy|data (processing|protection)|gdpr|information (provided|submitted) is (true|accurate|correct)/i;
+// Bare "policy"/"terms" is not enough: "I agree to comply with the remote work policy" is a commitment.
+const CONSENT_RE = /privacy (policy|notice)|terms (of service|and conditions|& conditions)|data (processing|protection)|gdpr|information (provided|submitted) is (true|accurate|correct)/i;
 const RESUME_RE = /resume|\bcv\b/i;
 
 function contactValue(label, candidate) {
@@ -207,6 +208,7 @@ export async function resolveFields(fields, ctx) {
   const draft = ctx.draft ?? draftFreeText;
   const resolved = [];
   const unresolved = [];
+  const reasons = new Map(); // field → why it stayed unresolved, when that is more than "no answer"
 
   const seen = new Map();
   for (const f of fields) if (f.label) seen.set(norm(f.label), (seen.get(norm(f.label)) ?? 0) + 1);
@@ -215,7 +217,7 @@ export async function resolveFields(fields, ctx) {
     const done = (value, via, extra = {}) => resolved.push({ field, value, via, ...extra });
     const { label, type } = field;
     // Two fields with one label: we cannot tell which question is which, so hold both.
-    if (label && seen.get(norm(label)) > 1) { unresolved.push(field); continue; }
+    if (label && seen.get(norm(label)) > 1) { unresolved.push(field); reasons.set(field, 'duplicate-label'); continue; }
     if (type === 'file') {
       if (RESUME_RE.test(label) && cvPdfPath) done(cvPdfPath, 'resume');
       else if (field.required) unresolved.push(field);
@@ -232,9 +234,11 @@ export async function resolveFields(fields, ctx) {
       if (type === 'checkbox' && !field.options) {
         const yn = mapToOption(hit.entry.answer, ['Yes', 'No']);
         if (yn) { done(yn === 'Yes', hit.via, extra); continue; }
+        reasons.set(field, 'no-option-match');
       } else if (field.options) {
         const v = mapToOption(hit.entry.answer, field.options);
         if (v) { done(v, hit.via, extra); continue; }
+        reasons.set(field, 'no-option-match');
       } else if (type === 'text' || type === 'textarea') {
         done(String(hit.entry.answer), hit.via, extra);
         continue;
@@ -249,13 +253,17 @@ export async function resolveFields(fields, ctx) {
     }
     if (field.required) unresolved.push(field);
   }
-  return { resolved, unresolved };
+  return { resolved, unresolved, reasons };
 }
 
 const T = { timeout: 5000 };
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const LOCATION_RE = /location|city/i;
+
 async function fillCombobox(page, field, value) {
+  // Async location search: type only the city ("Ernakulam" of "Ernakulam, Kerala, India") and pick a suggestion naming it.
+  if (!field.options?.length && LOCATION_RE.test(field.label ?? '')) value = value.split(',')[0].trim();
   await field.locator.click(T);
   // react-select rebuilds its DOM per keystroke: type one char at a time through the lazy locator.
   for (const ch of value) {

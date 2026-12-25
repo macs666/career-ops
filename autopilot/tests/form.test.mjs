@@ -343,3 +343,42 @@ test('M4: CSS-hidden fields skipped; a bad field fails fast into skipped', async
   assert.ok(Date.now() - t0 < 8000, 'per-field timeout');
   await page.close();
 });
+
+// ---- final fix wave ----
+
+test('consent: a work-policy commitment is not auto-checked; a privacy notice is', async () => {
+  const page = await inline(`<form>
+    <label><input type="checkbox" name="a" required> I agree to comply with the remote work policy</label>
+    <label><input type="checkbox" name="b" required> I accept the terms of use</label>
+    <label><input type="checkbox" name="c" required> I have read the privacy notice</label></form>`);
+  const fields = await readFields(page);
+  const { resolved, unresolved } = await resolveFields(fields, { bank: { entries: [] }, profile, classify: spy(null), draft: spy() });
+  assert.deepEqual(resolved.map((r) => [r.field.name, r.via]), [['c', 'consent']]);
+  assert.deepEqual(unresolved.map((f) => f.name), ['a', 'b']);
+  await page.close();
+});
+
+test('I1: unresolved reasons: duplicate label and an answer that matches no option', async () => {
+  const fields = [
+    { label: 'Start date', name: 'a', type: 'text', required: true },
+    { label: 'Start date', name: 'b', type: 'text', required: true },
+    { label: 'Country', name: 'c', type: 'select', options: ['India', 'Germany'], required: true },
+  ];
+  const bank = { entries: [entry('Country', 'Atlantis')] };
+  const { unresolved, reasons } = await resolveFields(fields, { bank, profile, classify: spy(null), draft: spy() });
+  assert.deepEqual(unresolved.map((f) => [f.name, reasons.get(f)]), [['a', 'duplicate-label'], ['b', 'duplicate-label'], ['c', 'no-option-match']]);
+});
+
+test('I9: location combobox types only the city and picks the suggestion naming it', async () => {
+  const page = await inline(twoCombos);
+  const city = byLabel(await readFields(page), 'City');
+  await page.evaluate(() => { window.suggest = ['Kerala, India', 'Ernakulam, Kerala, India']; });
+  assert.equal((await fillFields(page, [{ field: city, value: 'Ernakulam, Kerala, India' }], { vendor: 'greenhouse' })).skipped.length, 0);
+  assert.equal(await page.locator('#c').inputValue(), 'Ernakulam');
+  assert.equal(await page.locator('#picked').textContent(), 'c:Ernakulam, Kerala, India');
+  await page.locator('#c').fill('');
+  await page.evaluate(() => { window.suggest = ['Kerala, India']; picked.textContent = ''; });
+  assert.equal((await fillFields(page, [{ field: city, value: 'Ernakulam, Kerala, India' }], { vendor: 'greenhouse' })).skipped.length, 1);
+  assert.equal(await page.locator('#picked').textContent(), '');
+  await page.close();
+});
