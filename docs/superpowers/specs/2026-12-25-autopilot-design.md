@@ -60,7 +60,7 @@ Build 1 also defines the Sheet and the Google auth that Build 2 reuses.
 
 ### 2. Answer bank
 
-- Lives in `config/profile.yml` under a new `application_answers:` key, which keeps it user layer.
+- Lives in `data/answer-bank.yml` (user layer). Planning moved it out of `config/profile.yml` because rewriting that file with js-yaml would strip his comments. `config/profile.yml` stays a read-only source of answers.
 - Each entry has: `id`, `canonical_question`, `aliases[]` (seen phrasings), `answer`, `kind` (`fact` | `legal` | `freetext-template`), `source` (`user YYYY-MM-DD`), and an optional `scope` (e.g. per-currency salary answers).
 - Seeded by an interview with him before the first run: salary per currency/region, notice period, work authorization per country, sponsorship, travel, years per stack, links, how he heard about the role, pronouns/demographics (or "prefer not to say").
 - **Matching:** normalized exact or alias match → answer. Otherwise a cheap Claude classification call proposes a match with a confidence. Only a high-confidence match on a `fact` entry is used, and the new phrasing is appended to `aliases`. `legal` entries only match exact or alias, never by classification. No match → **hold**.
@@ -128,7 +128,7 @@ Access goes through the Sheets REST API with `fetch` and an OAuth refresh token 
 
 - Gates: score ≥ 4.0, max 10 submissions/day, 90-day per-company cooldown.
 - Runs at 02:00 and 14:00.
-- Answer bank in `config/profile.yml`; legal questions only answered by exact match.
+- Answer bank in `data/answer-bank.yml`; legal questions only answered by exact match.
 - Sheet is a one-way mirror of the tracker.
 - Fork updates via git merge, not `update-system.mjs apply`.
 - `triage` pre-filter and 15 evaluations per run.
