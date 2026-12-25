@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isRemoteAnywhere, evaluateGates, routeFor } from '../gates.mjs';
+
+test('remote-anywhere', () => {
+  for (const t of ['Remote', 'Remote - Worldwide', 'Anywhere', 'Fully remote (global)']) assert.equal(isRemoteAnywhere(t), true, t);
+  for (const t of ['Remote (EMEA)', 'Remote, US', 'Remote - US time zones', 'Bangalore', '', 'Hybrid']) assert.equal(isRemoteAnywhere(t), false, t);
+  assert.equal(isRemoteAnywhere('Remote', 'Candidates must be based in the United States.'), false);
+});
+test('gates', () => {
+  const ctx = { trackerRows: [{ company: 'Acme', status: 'Applied', date: '2026-11-01' }], submittedToday: 0, today: '2026-12-25', blacklist: [] };
+  assert.deepEqual(evaluateGates({ company: 'Beta', score: 4.0, location: 'Remote' }, ctx), { pass: true, reasons: [] });
+  assert.match(evaluateGates({ company: 'Beta', score: 3.9, location: 'Remote' }, ctx).reasons[0], /score/);
+  assert.match(evaluateGates({ company: 'acme', score: 4.5, location: 'Remote' }, ctx).reasons[0], /90 days/);
+  assert.match(evaluateGates({ company: 'Beta', score: 4.5, location: 'Remote' }, { ...ctx, submittedToday: 10 }).reasons[0], /daily cap/);
+  assert.match(evaluateGates({ company: 'Beta', score: 4.5, location: 'Remote' }, { ...ctx, blacklist: ['BETA'] }).reasons[0], /blacklist/);
+  assert.match(evaluateGates({ company: 'Beta', score: 4.5, location: 'Bangalore' }, ctx).reasons[0], /remote/);
+  // old application and non-counting status do not block
+  const old = { ...ctx, trackerRows: [{ company: 'Acme', status: 'Applied', date: '2026-09-01' }, { company: 'Beta', status: 'Evaluated', date: '2026-12-20' }] };
+  assert.equal(evaluateGates({ company: 'Acme', score: 4.5, location: 'Remote' }, old).pass, true);
+  assert.equal(evaluateGates({ company: 'Beta', score: 4.5, location: 'Remote' }, old).pass, true);
+  // all failing reasons returned
+  assert.equal(evaluateGates({ company: 'Acme', score: 3, location: 'Hybrid' }, ctx).reasons.length, 3);
+});
+test('routing', () => {
+  assert.equal(routeFor('https://job-boards.greenhouse.io/vercel/jobs/123'), 'submit-greenhouse');
+  assert.equal(routeFor('https://job-boards.eu.greenhouse.io/x/jobs/1'), 'submit-greenhouse');
+  assert.equal(routeFor('https://jobs.lever.co/x/abc/apply'), 'fill-lever');
+  assert.equal(routeFor('https://jobs.eu.lever.co/x/abc'), 'fill-lever');
+  assert.equal(routeFor('https://jobs.ashbyhq.com/x/abc'), 'fill-ashby');
+  assert.equal(routeFor('https://acme.wd1.myworkdayjobs.com/x'), 'agent');
+});
