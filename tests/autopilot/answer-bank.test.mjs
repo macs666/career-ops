@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { normalizeQuestion, isLegalQuestion, loadBank, saveBank, matchQuestion, addAnswer } from '../answer-bank.mjs';
+import { normalizeQuestion, isLegalQuestion, loadBank, saveBank, matchQuestion, addAnswer } from '../../autopilot/answer-bank.mjs';
 
 const mk = () => ({ entries: [
   { id: 'salary', canonical_question: 'salary expectations', aliases: ['expected ctc'], answer: '...', kind: 'fact', source: 'user 2026-12-25' },

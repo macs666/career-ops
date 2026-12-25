@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { pathToFileURL } from 'node:url';
+import { isMainModule } from '../lib/is-main-module.mjs';
 import dotenv from 'dotenv';
 import * as yaml from 'js-yaml';
 import { getCodeRoot, getDataRoot, getProfilePath, resolvePipelinePath, resolveTrackerPath } from '../path-resolver.mjs';
@@ -685,6 +685,6 @@ export async function main(argv = process.argv.slice(2), deps) {
   return runScheduled(opts, deps ?? defaultDeps());
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   main().then((code) => { process.exitCode = code; });
 }

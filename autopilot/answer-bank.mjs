@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 import { join, dirname } from 'node:path';
 import * as yaml from 'js-yaml';
 import { getDataRoot } from '../path-resolver.mjs';
@@ -29,7 +30,7 @@ export function saveBank(bank, path = defaultPath()) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
   writeFileSync(tmp, yaml.dump({ entries: bank.entries }));
-  renameSync(tmp, path);
+  renameSyncWithRetry(tmp, path);
 }
 
 const findExact = (bank, q) =>

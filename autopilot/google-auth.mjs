@@ -3,7 +3,7 @@ import 'dotenv/config';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from '../lib/is-main-module.mjs';
 
 export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/gmail.readonly'];
 
@@ -63,4 +63,4 @@ async function main() {
   console.log('\nAdd these to .env.');
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((e) => { console.error(e.message); process.exit(1); });
+if (isMainModule(import.meta.url)) main().catch((e) => { console.error(e.message); process.exit(1); });

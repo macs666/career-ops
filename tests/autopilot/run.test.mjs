@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   main, runScheduled, runMorning, parseTriage, reportSaysRemoteAnywhere, isJobSpecificQuestion, livenessVerdict, parseArgs,
-} from '../run.mjs';
-import { SheetsAuthError } from '../sheets.mjs';
+} from '../../autopilot/run.mjs';
+import { SheetsAuthError } from '../../autopilot/sheets.mjs';
 
 const REPORT = (score = 3.0, remote = 'Fully remote, global') => `# Evaluation: Acme — Engineer
 

@@ -6,8 +6,12 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 import { freshLaunchOptions } from '../../apply-scope.mjs';
-import { applyJob, hasCaptchaChallenge, formUrl, stripReaskPrefix } from '../apply-job.mjs';
-import { loadState, saveState } from '../state.mjs';
+import { toolRequired } from '../required-tools.mjs';
+
+const canLaunch = await chromium.launch(freshLaunchOptions({ headless: true })).then((b) => b.close().then(() => true), () => false);
+const skip = !toolRequired('browser') && !canLaunch && 'Chromium is not installed';
+import { applyJob, hasCaptchaChallenge, formUrl, stripReaskPrefix } from '../../autopilot/apply-job.mjs';
+import { loadState, saveState } from '../../autopilot/state.mjs';
 
 const GH = 'https://job-boards.greenhouse.io/acme/jobs/123';
 const LEVER = 'https://jobs.lever.co/acme/abc-123';
@@ -276,7 +280,7 @@ test('set-status fails after detected success: still counted, plus a verify row'
   assert.equal(calls.saveState.at(-1).jobs['042'].status, 'applied');
 });
 
-test('only a visible reCAPTCHA challenge counts, not the invisible badge', async () => {
+test('only a visible reCAPTCHA challenge counts, not the invisible badge', { skip }, async () => {
   const browser = await chromium.launch(freshLaunchOptions({ headless: true }));
   try {
     const page = await browser.newPage();

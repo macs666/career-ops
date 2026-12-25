@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCodeRoot } from '../path-resolver.mjs';
+import { isMainModule } from '../lib/is-main-module.mjs';
 
 const LABEL = 'com.macs666.career-autopilot';
 const TEMPLATE = join(dirname(fileURLToPath(import.meta.url)), 'launchd', `${LABEL}.plist`);
@@ -36,4 +37,4 @@ function main() {
   console.log(`installed ${plist}\nverify: launchctl print ${target}/${LABEL}`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (isMainModule(import.meta.url)) main();

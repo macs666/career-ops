@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { renderPlist } from '../install.mjs';
+import { renderPlist } from '../../autopilot/install.mjs';
 
 const args = { node: '/opt/n/bin/node', repo: '/r/career-ops', home: '/Users/x' };
 

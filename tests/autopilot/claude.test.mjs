@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { runClaude, classifyQuestion, draftFreeText } from '../claude.mjs';
+import { runClaude, classifyQuestion, draftFreeText } from '../../autopilot/claude.mjs';
 
 function fakeSpawn({ code = 0, stdout = '', stderr = '', hang = false } = {}) {
   const calls = [];
@@ -87,7 +87,7 @@ test('classify rejects out-of-range confidence and delimits question', async () 
 });
 
 test('verifyViaCli uses data-root paths', async (t) => {
-  const { verifyViaCli } = await import('../claude.mjs');
+  const { verifyViaCli } = await import('../../autopilot/claude.mjs');
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const dr = mkdtempSync(`${tmpdir()}/dr-`); t.after(() => rmSync(dr, { recursive: true, force: true })); writeFileSync(`${dr}/article-digest.md`, 'x');

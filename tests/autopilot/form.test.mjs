@@ -6,8 +6,12 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { freshLaunchOptions } from '../../apply-scope.mjs';
-import { normalizeQuestion } from '../answer-bank.mjs';
-import { readFields, resolveFields, mapToOption, fillFields, detectSuccess } from '../form.mjs';
+import { toolRequired } from '../required-tools.mjs';
+
+const canLaunch = await chromium.launch(freshLaunchOptions({ headless: true })).then((b) => b.close().then(() => true), () => false);
+const skip = !toolRequired('browser') && !canLaunch && 'Chromium is not installed';
+import { normalizeQuestion } from '../../autopilot/answer-bank.mjs';
+import { readFields, resolveFields, mapToOption, fillFields, detectSuccess } from '../../autopilot/form.mjs';
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const profile = { candidate: {
@@ -20,7 +24,7 @@ const entry = (label, answer, kind = 'fact') =>
 const spy = (ret = null) => { const f = async (...a) => { f.calls.push(a); return ret; }; f.calls = []; return f; };
 
 let browser;
-before(async () => { browser = await chromium.launch(freshLaunchOptions({ headless: true })); });
+before(async () => { if (skip) return; browser = await chromium.launch(freshLaunchOptions({ headless: true })); });
 after(async () => { await browser?.close(); });
 const open = async (fixture) => {
   const page = await browser.newPage();
@@ -38,7 +42,7 @@ test('mapToOption', () => {
   assert.equal(mapToOption('Yes', ['Yesterday', 'No']), null);
 });
 
-test('greenhouse fixture: required unknown question → unresolved', async () => {
+test('greenhouse fixture: required unknown question → unresolved', { skip }, async () => {
   const page = await open('greenhouse');
   const fields = await readFields(page);
   const L = (p) => byLabel(fields, p).label;
@@ -68,7 +72,7 @@ test('greenhouse fixture: required unknown question → unresolved', async () =>
   await page.close();
 });
 
-test('legal question never drafted', async () => {
+test('legal question never drafted', { skip }, async () => {
   const page = await inline('<form><label for="v">Describe your visa situation</label><textarea id="v" required></textarea></form>');
   const fields = await readFields(page);
   const draft = spy('I need a visa');
@@ -79,7 +83,7 @@ test('legal question never drafted', async () => {
   await page.close();
 });
 
-test('optional unknown field left blank, not held', async () => {
+test('optional unknown field left blank, not held', { skip }, async () => {
   const page = await inline(`<form><label for="a">Favourite colour</label><input id="a">
     <label for="b">Anything else?</label><textarea id="b"></textarea></form>`);
   const fields = await readFields(page);
@@ -89,7 +93,7 @@ test('optional unknown field left blank, not held', async () => {
   await page.close();
 });
 
-test('ashby fixture: drafts required free text, maps yes/no toggle', async () => {
+test('ashby fixture: drafts required free text, maps yes/no toggle', { skip }, async () => {
   const page = await open('ashby');
   const fields = await readFields(page);
   assert.deepEqual(byLabel(fields, 'Are you based in a EU').options, ['Yes', 'No']);
@@ -113,7 +117,7 @@ test('ashby fixture: drafts required free text, maps yes/no toggle', async () =>
   await page.close();
 });
 
-test('classified match is reported with entry id', async () => {
+test('classified match is reported with entry id', { skip }, async () => {
   const page = await inline('<form><label for="n">How soon can you start?</label><input id="n" required></form>');
   const fields = await readFields(page);
   const bank = { entries: [{ ...entry('notice period', '30 days'), id: 'notice' }] };
@@ -123,7 +127,7 @@ test('classified match is reported with entry id', async () => {
   await page.close();
 });
 
-test('lever fixture: unmappable select answer → unresolved; checkbox groups read', async () => {
+test('lever fixture: unmappable select answer → unresolved; checkbox groups read', { skip }, async () => {
   const page = await open('lever');
   const fields = await readFields(page);
   assert.equal(byLabel(fields, 'Resume/CV').type, 'file');
@@ -135,7 +139,7 @@ test('lever fixture: unmappable select answer → unresolved; checkbox groups re
   await page.close();
 });
 
-test('consent checkbox checked; other checkbox through the bank', async () => {
+test('consent checkbox checked; other checkbox through the bank', { skip }, async () => {
   const page = await inline(`<form>
     <label><input type="checkbox" name="c1" required> I have read the privacy policy and agree</label>
     <label><input type="checkbox" name="c2" required> I am willing to relocate</label></form>`);
@@ -147,7 +151,7 @@ test('consent checkbox checked; other checkbox through the bank', async () => {
   await page.close();
 });
 
-test('fillFields: lever fills text, skips radio/checkbox', async () => {
+test('fillFields: lever fills text, skips radio/checkbox', { skip }, async () => {
   const page = await open('lever');
   const fields = await readFields(page);
   const resolved = [
@@ -162,7 +166,7 @@ test('fillFields: lever fills text, skips radio/checkbox', async () => {
   await page.close();
 });
 
-test('fillFields: greenhouse file + radio choice + react-select-like combobox', async () => {
+test('fillFields: greenhouse file + radio choice + react-select-like combobox', { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'form-test-'));
   const cv = join(dir, 'cv.pdf'); writeFileSync(cv, '%PDF-1.4');
   const page = await inline(`<form>
@@ -204,7 +208,7 @@ test('fillFields: greenhouse file + radio choice + react-select-like combobox', 
   await page.close();
 });
 
-test('detectSuccess', async () => {
+test('detectSuccess', { skip }, async () => {
   const ok = await inline('<h1>Thank you for applying!</h1>');
   assert.equal(await detectSuccess(ok, 'lever'), true);
   const ok2 = await inline('<p>Your application has been submitted.</p>');
@@ -222,7 +226,7 @@ test('detectSuccess', async () => {
 
 // ---- Fix round 1 regressions ----
 
-test('I1: contact step is anchored and never fills a textarea', async () => {
+test('I1: contact step is anchored and never fills a textarea', { skip }, async () => {
   const page = await inline(`<form>
     <label for="a">How did you hear about us? (LinkedIn, Indeed, referral)</label><input id="a" required>
     <label for="b">Describe a GitHub project you are proud of</label><textarea id="b" required></textarea>
@@ -237,7 +241,7 @@ test('I1: contact step is anchored and never fills a textarea', async () => {
   await page.close();
 });
 
-test('I2a: a select whose question sits in a div gets its own label, not the previous field\'s', async () => {
+test('I2a: a select whose question sits in a div gets its own label, not the previous field\'s', { skip }, async () => {
   const page = await inline(`<form>
     <div><label for="r">Are you willing to relocate?</label><select id="r" required><option>Yes</option><option>No</option></select></div>
     <div class="field"><div class="q">Do you need visa sponsorship?</div><select name="s" required><option>Yes</option><option>No</option></select></div>
@@ -251,7 +255,7 @@ test('I2a: a select whose question sits in a div gets its own label, not the pre
   await page.close();
 });
 
-test('I2b: radio group with label-for options takes its question, not an option label', async () => {
+test('I2b: radio group with label-for options takes its question, not an option label', { skip }, async () => {
   const page = await inline(`<form><div><p>Are you open to night shifts?</p>
     <label for="y">Yes</label><input type="radio" name="shift" id="y" required>
     <label for="n">No</label><input type="radio" name="shift" id="n" required></div>
@@ -262,7 +266,7 @@ test('I2b: radio group with label-for options takes its question, not an option 
   await page.close();
 });
 
-test('I2c: two fields sharing a label are both held', async () => {
+test('I2c: two fields sharing a label are both held', { skip }, async () => {
   const page = await inline(`<form><label>Start date <input name="a"></label><label>Start date <input name="b"></label></form>`);
   const fields = await readFields(page);
   const bank = { entries: [entry('Start date', 'ASAP')] };
@@ -271,7 +275,7 @@ test('I2c: two fields sharing a label are both held', async () => {
   await page.close();
 });
 
-test('I3: factual "I confirm/I agree" checkboxes are not consent; bank beats consent', async () => {
+test('I3: factual "I confirm/I agree" checkboxes are not consent; bank beats consent', { skip }, async () => {
   const page = await inline(`<form>
     <label><input type="checkbox" name="a" required> I confirm I have 5+ years of Rust experience</label>
     <label><input type="checkbox" name="b" required> I agree to relocate to our NYC office</label>
@@ -302,7 +306,7 @@ const twoCombos = `<form>
     });
   </script></form>`;
 
-test('M1: combobox option is clicked inside its own listbox', async () => {
+test('M1: combobox option is clicked inside its own listbox', { skip }, async () => {
   const page = await inline(twoCombos);
   const fields = await readFields(page);
   const { skipped } = await fillFields(page, [{ field: byLabel(fields, 'Second'), value: 'Other' }], { vendor: 'greenhouse' });
@@ -311,7 +315,7 @@ test('M1: combobox option is clicked inside its own listbox', async () => {
   await page.close();
 });
 
-test('M2: empty-options combobox only accepts a suggestion containing the typed value', async () => {
+test('M2: empty-options combobox only accepts a suggestion containing the typed value', { skip }, async () => {
   const page = await inline(twoCombos);
   const fields = await readFields(page);
   const city = byLabel(fields, 'City');
@@ -326,13 +330,13 @@ test('M2: empty-options combobox only accepts a suggestion containing the typed 
   await page.close();
 });
 
-test('M3: success text while the form is still present is not success', async () => {
+test('M3: success text while the form is still present is not success', { skip }, async () => {
   const page = await inline('<p>Thank you for applying!</p><form><input name="x"><button>Submit</button></form>');
   assert.equal(await detectSuccess(page, 'greenhouse'), false);
   await page.close();
 });
 
-test('M4: CSS-hidden fields skipped; a bad field fails fast into skipped', async () => {
+test('M4: CSS-hidden fields skipped; a bad field fails fast into skipped', { skip }, async () => {
   const page = await inline(`<form><div style="display:none"><label for="h">Hidden Q</label><input id="h" required></div>
     <label for="v">Visible Q</label><input id="v" required></form>`);
   const fields = await readFields(page);
@@ -346,7 +350,7 @@ test('M4: CSS-hidden fields skipped; a bad field fails fast into skipped', async
 
 // ---- final fix wave ----
 
-test('consent: a work-policy commitment is not auto-checked; a privacy notice is', async () => {
+test('consent: a work-policy commitment is not auto-checked; a privacy notice is', { skip }, async () => {
   const page = await inline(`<form>
     <label><input type="checkbox" name="a" required> I agree to comply with the remote work policy</label>
     <label><input type="checkbox" name="b" required> I accept the terms of use</label>
@@ -358,7 +362,7 @@ test('consent: a work-policy commitment is not auto-checked; a privacy notice is
   await page.close();
 });
 
-test('I1: unresolved reasons: duplicate label and an answer that matches no option', async () => {
+test('I1: unresolved reasons: duplicate label and an answer that matches no option', { skip }, async () => {
   const fields = [
     { label: 'Start date', name: 'a', type: 'text', required: true },
     { label: 'Start date', name: 'b', type: 'text', required: true },
@@ -369,7 +373,7 @@ test('I1: unresolved reasons: duplicate label and an answer that matches no opti
   assert.deepEqual(unresolved.map((f) => [f.name, reasons.get(f)]), [['a', 'duplicate-label'], ['b', 'duplicate-label'], ['c', 'no-option-match']]);
 });
 
-test('I9: location combobox types only the city and picks the suggestion naming it', async () => {
+test('I9: location combobox types only the city and picks the suggestion naming it', { skip }, async () => {
   const page = await inline(twoCombos);
   const city = byLabel(await readFields(page), 'City');
   await page.evaluate(() => { window.suggest = ['Kerala, India', 'Ernakulam, Kerala, India']; });

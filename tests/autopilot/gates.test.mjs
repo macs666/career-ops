@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isRemoteAnywhere, evaluateGates, routeFor, DAILY_CAP } from '../gates.mjs';
+import { isRemoteAnywhere, evaluateGates, routeFor, DAILY_CAP } from '../../autopilot/gates.mjs';
 
 test('remote-anywhere', () => {
   for (const t of ['Remote', 'Remote - Worldwide', 'Anywhere', 'Fully remote (global)']) assert.equal(isRemoteAnywhere(t), true, t);

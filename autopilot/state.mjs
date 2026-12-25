@@ -1,5 +1,6 @@
 // Crash-safe autopilot state: data/autopilot/state.json, written atomically.
-import { readFileSync, openSync, writeSync, fsyncSync, closeSync, renameSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, openSync, writeSync, fsyncSync, closeSync, existsSync, mkdirSync } from 'node:fs';
+import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 import { join, dirname } from 'node:path';
 import { getDataRoot } from '../path-resolver.mjs';
 
@@ -23,7 +24,7 @@ export function writeFileAtomic(path, text) {
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  renameSyncWithRetry(tmp, path);
 }
 
 export function saveState(state, path = defaultPath()) {

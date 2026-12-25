@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {
   getAccessToken, SheetsAuthError, readMorning, upsertMorning, ensureTabs,
   syncApplications, markMorningDone, MORNING_HEADERS,
-} from '../sheets.mjs';
-import { authUrl } from '../google-auth.mjs';
+} from '../../autopilot/sheets.mjs';
+import { authUrl } from '../../autopilot/google-auth.mjs';
 
 const resp = (status, body) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
 // routes: array of [predicate(url, init), response]; records calls

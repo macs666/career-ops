@@ -72,7 +72,7 @@ Run: `node doctor.mjs --json` → `unpersonalized: []`. Run: `node validate-port
 ### Task 2: Answer bank
 
 **Files:**
-- Create: `autopilot/answer-bank.mjs`, `autopilot/tests/answer-bank.test.mjs`
+- Create: `autopilot/answer-bank.mjs`, `tests/autopilot/answer-bank.test.mjs`
 
 **Interfaces:**
 - Produces:
@@ -113,7 +113,7 @@ test('alias match and classified match only for fact', async () => {
 test('classified match appends alias; save/load round-trips', async () => { /* tmp dir; after classified match, saveBank, loadBank → aliases includes 'desired compensation' */ });
 ```
 
-- [ ] **Step 2: Run** `node --test autopilot/tests/answer-bank.test.mjs`. Expected: FAIL (module not found).
+- [ ] **Step 2: Run** `node --test tests/autopilot/answer-bank.test.mjs`. Expected: FAIL (module not found).
 - [ ] **Step 3: Implement.** Classified threshold: `confidence >= 0.9` and `entry.kind === 'fact'`. `isLegalQuestion` is a keyword regex over: authoriz, sponsor, visa, citizen, work permit, right to work, legal, disab, veteran, gender, race, ethnic, pronoun, sexual orientation, background check, criminal, convict.
 - [ ] **Step 4: Run tests.** Expected: PASS.
 - [ ] **Step 5: Commit** — `feat(autopilot): answer bank`
@@ -123,7 +123,7 @@ test('classified match appends alias; save/load round-trips', async () => { /* t
 ### Task 3: Gates and routing
 
 **Files:**
-- Create: `autopilot/gates.mjs`, `autopilot/tests/gates.test.mjs`
+- Create: `autopilot/gates.mjs`, `tests/autopilot/gates.test.mjs`
 
 **Interfaces:**
 - Consumes: `atsVendorOf(url)` from `ats-vendor.mjs`; tracker rows from `tracker-parse.mjs`.
@@ -165,7 +165,7 @@ test('routing', () => {
 ### Task 4: Claude worker wrapper
 
 **Files:**
-- Create: `autopilot/claude.mjs`, `autopilot/tests/claude.test.mjs`
+- Create: `autopilot/claude.mjs`, `tests/autopilot/claude.test.mjs`
 
 **Interfaces:**
 - Produces:
@@ -186,7 +186,7 @@ test('routing', () => {
 ### Task 5: Form reader and filler
 
 **Files:**
-- Create: `autopilot/form.mjs`, `autopilot/tests/form.test.mjs`, `autopilot/tests/fixtures/{greenhouse,lever,ashby}.html` (trimmed copies of real forms saved by hand)
+- Create: `autopilot/form.mjs`, `tests/autopilot/form.test.mjs`, `tests/autopilot/fixtures/{greenhouse,lever,ashby}.html` (trimmed copies of real forms saved by hand)
 
 **Interfaces:**
 - Consumes: `matchQuestion`, `isLegalQuestion` (Task 2); `draftFreeText`, `classifyQuestion` (Task 4); `freshLaunchOptions` from `apply-scope.mjs`.
@@ -215,7 +215,7 @@ test('legal question never drafted', async () => { /* bank empty, required texta
 test('optional unknown field left blank, not held', async () => { /* ... */ });
 ```
 
-- [ ] **Step 2: Run** `node --test autopilot/tests/form.test.mjs`. Expected: FAIL.
+- [ ] **Step 2: Run** `node --test tests/autopilot/form.test.mjs`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Labels come from `<label for>`, `aria-label`, or the nearest preceding label/legend. Follow the react-select handling in `modes/apply.md` lines ~536–545 (re-query the locator on each keystroke). `detectSuccess`: Greenhouse URL contains `/confirmation`, or the page text matches `/thank you for applying|application (has been )?(submitted|received)/i`.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** — `feat(autopilot): form reader, resolver, filler`
@@ -225,7 +225,7 @@ test('optional unknown field left blank, not held', async () => { /* ... */ });
 ### Task 6: Google auth and Sheet sync
 
 **Files:**
-- Create: `autopilot/google-auth.mjs` (one-time CLI), `autopilot/sheets.mjs`, `autopilot/tests/sheets.test.mjs`
+- Create: `autopilot/google-auth.mjs` (one-time CLI), `autopilot/sheets.mjs`, `tests/autopilot/sheets.test.mjs`
 
 **Interfaces:**
 - Produces:
@@ -251,7 +251,7 @@ test('optional unknown field left blank, not held', async () => { /* ... */ });
 ### Task 7: Apply step with crash-safe state
 
 **Files:**
-- Create: `autopilot/state.mjs`, `autopilot/apply-job.mjs`, `autopilot/tests/apply-job.test.mjs`
+- Create: `autopilot/state.mjs`, `autopilot/apply-job.mjs`, `tests/autopilot/apply-job.test.mjs`
 
 **Interfaces:**
 - Consumes: Tasks 2–5.
@@ -281,7 +281,7 @@ test('optional unknown field left blank, not held', async () => { /* ... */ });
 ### Task 8: Orchestrator
 
 **Files:**
-- Create: `autopilot/run.mjs` (CLI), `autopilot/tests/run.test.mjs`
+- Create: `autopilot/run.mjs` (CLI), `tests/autopilot/run.test.mjs`
 
 **Interfaces:**
 - CLI: `node autopilot/run.mjs [--dry-run]` (scheduled run) and `node autopilot/run.mjs morning` (interactive: finish & submit plus agent applies for `go` rows).
@@ -306,7 +306,7 @@ test('optional unknown field left blank, not held', async () => { /* ... */ });
   - a Morning answer is written to the bank before `markMorningDone` is called (bank write fails → `markMorningDone` not called)
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `node --test autopilot/tests/`. Expected: all PASS.
+- [ ] **Step 4: Run** `node --test tests/autopilot/`. Expected: all PASS.
 - [ ] **Step 5: Commit** — `feat(autopilot): orchestrator and morning command`
 
 ---
