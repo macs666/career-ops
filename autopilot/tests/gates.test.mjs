@@ -45,3 +45,10 @@ test('fail-closed edges', () => {
     assert.equal(isRemoteAnywhere('Remote', jd), false, jd);
   assert.equal(isRemoteAnywhere('Remote', 'We are a fast-growing team. Only the curious apply.'), true);
 });
+
+test('"<place> only" restriction', () => {
+  for (const jd of ['Open to applicants in Ireland only.', 'Hiring in the United Kingdom only.', 'Candidates in Brazil only', 'US only', 'EU only', 'EMEA only', 'North America only'])
+    assert.equal(isRemoteAnywhere('Remote', jd), false, jd);
+  for (const jd of ['We hire only senior engineers.', 'AWS only', 'Go only, no Java'])
+    assert.equal(isRemoteAnywhere('Remote', jd), true, jd);
+});

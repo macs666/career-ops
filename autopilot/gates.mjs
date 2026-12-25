@@ -1,12 +1,23 @@
 import { atsVendorOf } from '../ats-vendor.mjs';
+import { isCountryKeyword } from '../providers/_country.mjs';
 
 const MIN_SCORE = 4.0;
 const DAILY_CAP = 10;
 const COOLDOWN_DAYS = 90;
 const COUNTED = new Set(['applied', 'responded', 'assessment', 'interview', 'offer', 'rejected']);
 const RESTRICTION = /\b(must be based in|must reside in|must be located in|eligible to work in the|authorized to work in the|located in the)\s+\S/i;
-// "US only", "EU only", "Canada only"
-const ONLY = /\b[A-Z]{2,5}\s+only\b|\b(?:united states|canada|europe|india|germany|australia)\s+only\b/i;
+const REGIONS = new Set(['eu', 'emea', 'apac', 'latam', 'europe', 'north america', 'south america', 'asia', 'africa', 'oceania', 'dach', 'nordics', 'eea', 'uk']);
+// "Ireland only", "the United Kingdom only", "EMEA only": a country/region right before "only".
+function hasOnlyRestriction(text) {
+  for (const m of text.matchAll(/((?:[\p{L}.]+\s+){0,2}[\p{L}.]+)\s+only\b/gu)) {
+    const words = m[1].split(/\s+/);
+    for (let n = 1; n <= words.length; n++) {
+      const t = words.slice(-n).join(' ').replace(/^the\s+/i, '');
+      if (REGIONS.has(t.toLowerCase()) || isCountryKeyword(t)) return true;
+    }
+  }
+  return false;
+}
 
 // Remote with no country/region qualifier. Unclear = false.
 export function isRemoteAnywhere(locationText, jdText = '') {
@@ -14,7 +25,7 @@ export function isRemoteAnywhere(locationText, jdText = '') {
   if (!/remote|anywhere/.test(loc)) return false;
   const rest = loc.replace(/\b(fully|remote|worldwide|anywhere|global|globally|work from home)\b/g, '').replace(/[^a-z]/g, '');
   if (rest) return false;
-  return !RESTRICTION.test(jdText || '') && !ONLY.test(jdText || '');
+  return !RESTRICTION.test(jdText || '') && !hasOnlyRestriction(jdText || '');
 }
 
 export function evaluateGates(job, ctx) {
