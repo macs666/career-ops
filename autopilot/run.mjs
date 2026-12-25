@@ -679,6 +679,7 @@ export function parseArgs(argv) {
 }
 
 export async function main(argv = process.argv.slice(2), deps) {
+  if (argv.length === 1 && ['--help', '-h'].includes(argv[0])) { console.log(USAGE); return 0; }
   if (argv.length === 1 && argv[0] === 'morning') return runMorning(deps ?? defaultDeps());
   const opts = parseArgs(argv);
   if (!opts) { console.error(USAGE); return 2; }

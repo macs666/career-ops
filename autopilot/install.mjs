@@ -20,6 +20,7 @@ export function renderPlist({ node, repo, home }) {
 
 function main() {
   const arg = process.argv[2];
+  if (arg === '--help' || arg === '-h') return console.log('Usage: node autopilot/install.mjs [--print | --uninstall]');
   const repo = getCodeRoot(), home = homedir();
   const plist = join(home, 'Library/LaunchAgents', `${LABEL}.plist`);
   const target = `gui/${process.getuid()}`;

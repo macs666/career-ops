@@ -31,6 +31,7 @@ function waitForCode(server, state) {
 }
 
 async function main() {
+  if (['--help', '-h'].includes(process.argv[2])) return console.log('Usage: node autopilot/google-auth.mjs   (one-time Google OAuth; prints GOOGLE_REFRESH_TOKEN)');
   const { GOOGLE_CLIENT_ID: id, GOOGLE_CLIENT_SECRET: secret } = process.env;
   if (!id || !secret) throw new Error('Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env first');
   const server = http.createServer();
