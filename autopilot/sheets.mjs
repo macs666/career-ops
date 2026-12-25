@@ -1,0 +1,85 @@
+// Google Sheets sync over plain fetch (no googleapis). Tabs: Applications, Morning, Replies.
+export class SheetsAuthError extends Error {
+  constructor(msg) { super(msg); this.name = 'SheetsAuthError'; }
+}
+
+export const APPLICATIONS_HEADERS = ['#', 'Company', 'Role', 'Score', 'Status', 'Applied', 'ATS', 'URL', 'Report', 'Last update', 'Notes'];
+export const MORNING_HEADERS = ['Row ID', 'Type', 'Company', 'Role', 'Question', 'Suggested answer', 'Your answer', 'Go', 'State'];
+export const REPLIES_HEADERS = ['Date', 'Company', 'Role', 'Classification', 'Subject', 'Action'];
+const MORNING_KEYS = ['row_id', 'type', 'company', 'role', 'question', 'suggested', 'your_answer', 'go', 'state'];
+const APP_KEYS = ['num', 'company', 'role', 'score', 'status', 'applied', 'ats', 'url', 'report', 'lastUpdate', 'notes'];
+
+const API = 'https://sheets.googleapis.com/v4/spreadsheets';
+const enc = (s) => encodeURIComponent(s).replace(/%3A/g, ':'); // colon is legal in a path segment
+
+export async function getAccessToken(env, fetchImpl = fetch) {
+  const res = await fetchImpl('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: env.GOOGLE_REFRESH_TOKEN,
+      grant_type: 'refresh_token',
+    }).toString(),
+  });
+  if (res.status === 400 || res.status === 401) throw new SheetsAuthError(`token refresh failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`token refresh failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+  return (await res.json()).access_token;
+}
+
+async function call(token, fetchImpl, url, method, body) {
+  const res = await fetchImpl(url, {
+    ...(method ? { method } : {}),
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  if (res.status === 401 || res.status === 403) throw new SheetsAuthError(`sheets API ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`sheets API ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return res.json();
+}
+
+const getRange = (id, token, f, range) => call(token, f, `${API}/${id}/values/${enc(range)}`).then((r) => r.values || []);
+const batchWrite = (id, token, f, data) => call(token, f, `${API}/${id}/values:batchUpdate`, 'POST', { valueInputOption: 'RAW', data });
+
+export async function ensureTabs(sheetId, token, fetchImpl = fetch) {
+  const meta = await call(token, fetchImpl, `${API}/${sheetId}?fields=sheets.properties.title`);
+  const have = new Set((meta.sheets || []).map((s) => s.properties.title));
+  const tabs = { Applications: APPLICATIONS_HEADERS, Morning: MORNING_HEADERS, Replies: REPLIES_HEADERS };
+  const missing = Object.keys(tabs).filter((t) => !have.has(t));
+  if (!missing.length) return;
+  await call(token, fetchImpl, `${API}/${sheetId}:batchUpdate`, 'POST', { requests: missing.map((title) => ({ addSheet: { properties: { title } } })) });
+  await batchWrite(sheetId, token, fetchImpl, missing.map((t) => ({ range: `${t}!A1`, values: [tabs[t]] })));
+}
+
+export async function syncApplications(sheetId, token, trackerRows, fetchImpl = fetch) {
+  await call(token, fetchImpl, `${API}/${sheetId}/values/${enc('Applications!A2:K')}:clear`, 'POST', {});
+  if (!trackerRows.length) return;
+  await batchWrite(sheetId, token, fetchImpl, [{ range: 'Applications!A2', values: trackerRows.map((r) => APP_KEYS.map((k) => r[k] ?? '')) }]);
+}
+
+export async function readMorning(sheetId, token, fetchImpl = fetch) {
+  const rows = await getRange(sheetId, token, fetchImpl, 'Morning!A2:I');
+  return rows.map((r) => Object.fromEntries(MORNING_KEYS.map((k, i) => [k, r[i] ?? ''])));
+}
+
+const rowIds = async (sheetId, token, f) => (await getRange(sheetId, token, f, 'Morning!A2:A')).map((r) => r[0]);
+
+export async function upsertMorning(sheetId, token, rows, fetchImpl = fetch) {
+  const ids = await rowIds(sheetId, token, fetchImpl);
+  const updates = [], appends = [];
+  for (const row of rows) {
+    const values = MORNING_KEYS.map((k) => row[k] ?? '');
+    const i = ids.indexOf(row.row_id);
+    if (i >= 0) updates.push({ range: `Morning!A${i + 2}:I${i + 2}`, values: [values] });
+    else appends.push(values);
+  }
+  if (updates.length) await batchWrite(sheetId, token, fetchImpl, updates);
+  if (appends.length) await call(token, fetchImpl, `${API}/${sheetId}/values/${enc('Morning!A1')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, 'POST', { values: appends });
+}
+
+export async function markMorningDone(sheetId, token, rowIdList, fetchImpl = fetch) {
+  const ids = await rowIds(sheetId, token, fetchImpl);
+  const data = rowIdList.map((id) => ids.indexOf(id)).filter((i) => i >= 0).map((i) => ({ range: `Morning!I${i + 2}`, values: [['done']] }));
+  if (data.length) await batchWrite(sheetId, token, fetchImpl, data);
+}

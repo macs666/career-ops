@@ -1,0 +1,59 @@
+// One-time CLI: loopback OAuth -> prints GOOGLE_REFRESH_TOKEN (and creates the sheet if AUTOPILOT_SHEET_ID is unset).
+import 'dotenv/config';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const SCOPES = ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/gmail.readonly'];
+
+export function authUrl(clientId, redirectUri) {
+  const p = new URLSearchParams({
+    client_id: clientId, redirect_uri: redirectUri, response_type: 'code',
+    scope: SCOPES.join(' '), access_type: 'offline', prompt: 'consent',
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${p}`;
+}
+
+function waitForCode(server) {
+  return new Promise((resolve, reject) => {
+    server.on('request', (req, res) => {
+      const q = new URL(req.url, 'http://127.0.0.1').searchParams;
+      if (!q.has('code') && !q.has('error')) { res.writeHead(404).end(); return; }
+      res.end(q.has('code') ? 'Authorized. You can close this tab.' : 'Authorization failed.');
+      q.has('code') ? resolve(q.get('code')) : reject(new Error(`consent error: ${q.get('error')}`));
+    });
+  });
+}
+
+async function main() {
+  const { GOOGLE_CLIENT_ID: id, GOOGLE_CLIENT_SECRET: secret } = process.env;
+  if (!id || !secret) throw new Error('Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env first');
+  const server = http.createServer();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const redirect = `http://127.0.0.1:${server.address().port}`;
+  const url = authUrl(id, redirect);
+  console.log(`Open this URL to authorize:\n${url}`);
+  spawn('open', [url], { stdio: 'ignore' }).on('error', () => {});
+  const code = await waitForCode(server).finally(() => server.close());
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ code, client_id: id, client_secret: secret, redirect_uri: redirect, grant_type: 'authorization_code' }).toString(),
+  });
+  const tok = await res.json();
+  if (!res.ok || !tok.refresh_token) throw new Error(`token exchange failed: ${JSON.stringify(tok).slice(0, 300)}`);
+  console.log(`\nGOOGLE_REFRESH_TOKEN=${tok.refresh_token}`);
+  if (!process.env.AUTOPILOT_SHEET_ID) {
+    const r = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tok.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ properties: { title: 'Job Search Autopilot' } }),
+    });
+    const s = await r.json();
+    if (!r.ok) throw new Error(`create sheet failed: ${JSON.stringify(s).slice(0, 300)}`);
+    console.log(`AUTOPILOT_SHEET_ID=${s.spreadsheetId}`);
+  }
+  console.log('\nAdd these to .env.');
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((e) => { console.error(e.message); process.exit(1); });
