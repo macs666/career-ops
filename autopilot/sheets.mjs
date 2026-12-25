@@ -88,8 +88,8 @@ export async function upsertMorning(sheetId, token, rows, fetchImpl = fetch) {
   if (appends.length) await call(token, fetchImpl, `${API}/${sheetId}/values/${enc('Morning!A1')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, 'POST', { values: appends });
 }
 
-export async function markMorningDone(sheetId, token, rowIdList, fetchImpl = fetch) {
+export async function markMorningDone(sheetId, token, rowIdList, fetchImpl = fetch, value = 'done') {
   const ids = await rowIds(sheetId, token, fetchImpl);
-  const data = rowIdList.map((id) => ids.indexOf(id)).filter((i) => i >= 0).map((i) => ({ range: `Morning!I${i + 2}`, values: [['done']] }));
+  const data = rowIdList.map((id) => ids.indexOf(id)).filter((i) => i >= 0).map((i) => ({ range: `Morning!I${i + 2}`, values: [[value]] }));
   if (data.length) await batchWrite(sheetId, token, fetchImpl, data);
 }

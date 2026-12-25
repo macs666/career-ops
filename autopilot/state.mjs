@@ -10,7 +10,7 @@ const defaultPath = () => join(getDataRoot(), 'data/autopilot/state.json');
 export function loadState(path = defaultPath()) {
   if (!existsSync(path)) return { jobs: {}, submittedByDay: {} };
   const s = JSON.parse(readFileSync(path, 'utf8'));
-  return { jobs: s.jobs ?? {}, submittedByDay: s.submittedByDay ?? {} };
+  return { ...s, jobs: s.jobs ?? {}, submittedByDay: s.submittedByDay ?? {} }; // keep the orchestrator's extra keys
 }
 
 // tmp + fsync + rename: a crash or power loss leaves the old file or the new one, never a torn one.
