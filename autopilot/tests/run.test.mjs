@@ -67,6 +67,9 @@ function fakes(over = {}) {
     readJob: (n) => ({ reportNum: n, reportPath: `/r/${n}.md`, company: 'Acme', role: 'Engineer', applyUrl: 'https://job-boards.greenhouse.io/acme/jobs/1', score: 3.0, markdown: REPORT(), jdText: '' }),
     briefReady: () => false,
     memory: () => '',
+    tailorPdf: async (job) => { calls.tailored = [...(calls.tailored ?? []), job.reportNum]; return { ok: true, path: `/out/cv-${job.reportNum}.pdf` }; },
+    exists: () => false,
+    basePdf: () => null,
     applyJob: async (job) => { calls.applied.push(job.reportNum); return { outcome: 'held', morningRows: [{ row_id: `${job.reportNum}:question:abc` }] }; },
     ...over,
   };
@@ -78,7 +81,7 @@ const lockPath = (root) => join(root, 'data/autopilot/run.lock');
 test('lock held by a live PID: exit 0, logs locked, no scan', async () => {
   const { d, calls, dataRoot } = fakes({ isAlive: () => true });
   mkdirSync(join(dataRoot, 'data/autopilot'), { recursive: true });
-  writeFileSync(lockPath(dataRoot), JSON.stringify({ pid: 999999, started: 'x' }));
+  writeFileSync(lockPath(dataRoot), JSON.stringify({ pid: 999999, started: '2026-12-25T08:00:00' }));
   assert.equal(await runScheduled({}, d), 0);
   assert.ok(calls.logs.includes('locked'));
   assert.equal(calls.scripts.length, 0);
@@ -354,4 +357,111 @@ test('argument routing: unknown args → usage exit 2; no Go rows → nothing ha
   const m = morningFakes([{ ...finishRow, go: '' }], 'done');
   assert.equal(await main(['morning'], m.d), 0);
   assert.equal(m.calls.done.length, 0);
+});
+
+// ---- fix round 1 ----
+
+test('a live PID with a lock older than 6 hours is stale and taken over', async () => {
+  const { d, calls, dataRoot } = fakes({ isAlive: () => true });
+  mkdirSync(join(dataRoot, 'data/autopilot'), { recursive: true });
+  writeFileSync(lockPath(dataRoot), JSON.stringify({ pid: 999999, started: '2026-12-25T03:59:00' }));
+  assert.equal(await runScheduled({}, d), 0);
+  assert.ok(calls.logs.includes('stale lock taken over'));
+  assert.ok(calls.scripts.some(([n]) => n === 'scan.mjs'));
+});
+
+const passJob = (n) => ({ reportNum: n, reportPath: 'r', company: `C${n}`, role: 'E', applyUrl: 'u', score: 4.5, markdown: REPORT(4.5), jdText: '' });
+
+test('PDF: tailored CV only for gate-passing jobs, passed to applyJob as cvPdfPath', async () => {
+  let seen;
+  const { d, calls } = fakes({ readPipeline: () => pipeline(1), readJob: passJob, applyJob: async (job, opts) => { seen = job.cvPdfPath; assert.equal(opts.saveState, d.saveState); return { outcome: 'held', morningRows: [] }; } });
+  await runScheduled({}, d);
+  assert.equal(seen, '/out/cv-101.pdf');
+  const fail = fakes({ readPipeline: () => pipeline(1) }); // score 3.0 fails the gates
+  await runScheduled({}, fail.d);
+  assert.equal(fail.calls.tailored, undefined);
+});
+
+test('PDF: tailoring fails → base CV; no base CV → no applyJob and a "Resume PDF missing" row', async () => {
+  let seen;
+  const base = fakes({ readPipeline: () => pipeline(1), readJob: passJob, tailorPdf: async () => ({ ok: false, error: 'render failed' }), basePdf: () => '/data/output/cv-muhammed-azhar-full.pdf',
+    applyJob: async (job) => { seen = job.cvPdfPath; return { outcome: 'held', morningRows: [] }; } });
+  await runScheduled({}, base.d);
+  assert.equal(seen, '/data/output/cv-muhammed-azhar-full.pdf');
+  assert.ok(base.calls.logs.some((l) => /using base CV/.test(l)));
+
+  const none = fakes({ readPipeline: () => pipeline(1), readJob: passJob, tailorPdf: async () => ({ ok: false, error: 'x' }) });
+  await runScheduled({}, none.d);
+  assert.equal(none.calls.applied.length, 0);
+  assert.deepEqual(none.calls.upsert.map((r) => [r.type, r.question]), [['question', 'Resume PDF missing']]);
+});
+
+test('company-name match is whole-word and ignores names under 3 characters', () => {
+  assert.equal(isJobSpecificQuestion('Why ACME?', 'Acme'), true);
+  assert.equal(isJobSpecificQuestion('Do you have Acmeology experience?', 'Acme'), false);
+  assert.equal(isJobSpecificQuestion('Notice period in days?', 'In'), false);
+});
+
+test('hand-verified "applied" counts toward the daily cap unless already applied or submitting', async () => {
+  const state = { jobs: { 7: { status: 'failed' }, 8: { status: 'submitting' } }, submittedByDay: {} };
+  const { d } = fakes({ loadState: () => state, readPipeline: () => '' });
+  d.sheets.readMorning = async () => [
+    qRow({ row_id: '7:verify-by-hand:a', type: 'verify by hand', your_answer: 'applied' }),
+    qRow({ row_id: '8:verify-by-hand:b', type: 'verify by hand', your_answer: 'applied' }),
+  ];
+  await runScheduled({}, d);
+  assert.equal(state.submittedByDay['2026-12-25'], 1);
+});
+
+test('screening is lazy: stops once 15 candidates are ready', async () => {
+  const { d, calls } = fakes({ readPipeline: () => pipeline(30) });
+  await runScheduled({}, d);
+  assert.equal(calls.scripts.filter(([n]) => n === 'confirm-at-employer.mjs').length, 15);
+});
+
+test('an evaluation that throws is logged and the next one runs', async () => {
+  let i = 0;
+  const { d, calls } = fakes({ readPipeline: () => pipeline(2), persist: async () => { if (i++ === 0) throw new Error('boom'); return { ok: true, num: '102', reportFile: 'x', warnings: [] }; } });
+  await runScheduled({}, d);
+  assert.ok(calls.logs.some((l) => /boom/.test(l)));
+  assert.deepEqual(calls.applied, []); // 102 fails gates (score 3.0) but was reached
+  assert.ok(calls.scripts.some(([n, ...a]) => n === 'set-status.mjs' && a.includes('102')));
+});
+
+const agentRow = { ...finishRow, row_id: '43:approve-agent-apply:y', type: 'approve agent apply' };
+
+test('morning: a needs-check row or job, or an already-applied job, is never submitted again', async () => {
+  for (const [status, rowState] of [['needs check', 'open'], ['agent', 'needs check'], ['applied', 'open'], ['submitting', 'open']]) {
+    const m = morningFakes([{ ...agentRow, state: rowState }, { ...finishRow, state: rowState }], 'done');
+    m.state.jobs[43].status = status;
+    m.state.jobs[42].status = status === 'agent' ? 'finish' : status;
+    let runs = 0;
+    m.d.runClaude = async () => { runs++; return { ok: true, text: 'Thank you for applying\nSUBMITTED' }; };
+    m.d.launchHeaded = async () => { runs++; return { newPage: async () => ({}), close: async () => {} }; };
+    await main(['morning'], m.d);
+    assert.equal(runs, 0, `${status}/${rowState}`);
+  }
+});
+
+test('morning: markMorningDone throwing after a submit does not lead to a second submit', async () => {
+  const m = morningFakes([agentRow], '');
+  let runs = 0;
+  m.d.runClaude = async () => { runs++; return { ok: true, text: 'Thank you for applying\nSUBMITTED' }; };
+  m.d.sheets.markMorningDone = async () => { throw new Error('sheet down'); };
+  await main(['morning'], m.d);
+  assert.equal(m.state.jobs[43].status, 'applied');
+  await main(['morning'], m.d); // same row, Go still set, state still open
+  assert.equal(runs, 1);
+});
+
+test('morning: agent applies stop at the daily cap; finish by hand warns and continues', async () => {
+  const m = morningFakes([agentRow, finishRow], 'done');
+  m.state.submittedByDay['2026-12-25'] = 10;
+  let runs = 0;
+  m.d.runClaude = async () => { runs++; return { ok: true, text: 'SUBMITTED' }; };
+  await main(['morning'], m.d);
+  assert.equal(runs, 0);
+  assert.ok(m.calls.logs.some((l) => /daily cap of 10 reached/.test(l)));
+  assert.ok(m.calls.logs.some((l) => /warning, 10 submissions already today/.test(l)));
+  assert.equal(m.state.jobs[42].status, 'applied');
 });

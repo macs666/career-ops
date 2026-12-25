@@ -24,7 +24,7 @@ export const hasCaptchaChallenge = async (page) => (await page.locator(CAPTCHA_S
 
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const labelOf = (f) => f.label || f.name;
+export const labelOf = (f) => f.label || f.name; // also the key of state.jobs[n].answers
 const fmt = (v) => (v === true ? 'Yes' : v === false ? 'No' : String(v));
 
 function defaultSetStatus(reportNum, note) {

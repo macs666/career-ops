@@ -16,6 +16,7 @@ const SCOPES = {
   triage: toolScopeFor('evaluate'),
   evaluate: toolScopeFor('evaluate'),
   draft: toolScopeFor('research'),
+  pdf: toolScopeFor('pdf'), // local read-only: the CV comes back in a <<cv-html>> envelope
   classify: toolScopeFor('research'),
   apply: scopeFrom('Read,Bash(node:*),mcp__playwright__*'),
 };
