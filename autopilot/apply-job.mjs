@@ -9,6 +9,7 @@ import { getCodeRoot } from '../path-resolver.mjs';
 import { defaultLaunchOptions } from '../apply-scope.mjs';
 import { upsertApplicationAnswersSection } from '../application-answers.mjs';
 import { localToday } from '../lib/local-today.mjs';
+import { atsVendorOf } from '../ats-vendor.mjs';
 import { routeFor } from './gates.mjs';
 import * as form from './form.mjs';
 import { loadBank, saveBank as realSaveBank, normalizeQuestion, isLegalQuestion } from './answer-bank.mjs';
@@ -26,6 +27,22 @@ const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 export const labelOf = (f) => f.label || f.name; // also the key of state.jobs[n].answers
 const fmt = (v) => (v === true ? 'Yes' : v === false ? 'No' : String(v));
+const VERIFY_HINT = 'Type applied or not applied in Your answer';
+// A question raised again after the user answered it: the prefix says why, and the row is reopened.
+const REASKED = { 'no-option-match': "Answer didn't match an option — " };
+export const stripReaskPrefix = (q) => Object.values(REASKED).reduce((s, p) => (s.startsWith(p) ? s.slice(p.length) : s), String(q ?? ''));
+
+// Lever and Ashby postings link to the form; open the form itself. Idempotent.
+export function formUrl(url) {
+  const suffix = { lever: 'apply', ashby: 'application' }[atsVendorOf(url)];
+  if (!suffix) return url;
+  try {
+    const u = new URL(url);
+    const path = u.pathname.replace(/\/+$/, '');
+    if (!path.endsWith(`/${suffix}`)) u.pathname = `${path}/${suffix}`;
+    return u.href;
+  } catch { return url; }
+}
 
 function defaultSetStatus(reportNum, note) {
   const r = spawnSync(process.execPath, [join(getCodeRoot(), 'set-status.mjs'), '--report', reportNum, 'Applied', '--note', note],
@@ -63,12 +80,12 @@ export async function applyJob(job, opts = {}) {
   // key: what identifies the row across runs (defaults to the question text).
   const row = (type, question, suggested = '', key = question) => ({
     row_id: `${n}:${slug(type)}:${sha1(normalizeQuestion(key || '')).slice(0, 8)}`,
-    type, company: job.company, role: job.role, question, suggested: String(suggested ?? ''),
+    type, company: job.company, role: job.role, question, suggested: type === 'verify by hand' ? VERIFY_HINT : String(suggested ?? ''),
     your_answer: '', go: '', state: 'open',
   });
   const setJob = (status, extra = {}) => {
     if (dryRun) return; // a dry run leaves no persistent trace
-    state.jobs[n] = { status, ...extra, updated: now().toISOString() };
+    state.jobs[n] = { status, company: job.company, ...extra, updated: now().toISOString() }; // company: the 90-day cooldown
     saveState(state);
   };
   // Same text every time, so a re-run updates the same Morning row.
@@ -96,39 +113,64 @@ export async function applyJob(job, opts = {}) {
       browser = await chromium.launch(defaultLaunchOptions());
     }
     page = await browser.newPage();
-    await page.goto(url, { waitUntil: 'load', timeout: 60000 });
+    await page.goto(formUrl(url), { waitUntil: 'load', timeout: 60000 });
     const fields = await readFields(page);
     if (!fields.length) throw new Error('no form fields found on the page');
 
-    const { resolved, unresolved } = await resolveFields(fields,
-      { bank, profile, cvPdfPath: job.cvPdfPath, reportPath: job.reportPath, vendor, classify, draft });
+    const resolveCtx = { bank, profile, cvPdfPath: job.cvPdfPath, reportPath: job.reportPath, vendor, classify, draft };
+    const { resolved, unresolved, reasons } = await resolveFields(fields, resolveCtx);
     if (!dryRun && resolved.some((r) => r.via === 'classified')) saveBank(bank);
 
-    const missing = unresolved.filter((f) => f.required);
-    if (missing.length) {
-      const rows = new Map();
-      for (const f of missing) {
-        let suggested = '';
-        // ponytail: a second classify call per held field; pass guesses out of resolveFields if cost matters.
-        if (f.label && f.type !== 'file' && !isLegalQuestion(f.label)) {
-          try {
-            const hit = await classify(f.label, bank);
-            const entry = hit?.confidence >= 0.5 && bank.entries.find((e) => e.id === hit.id);
-            if (entry?.kind === 'fact') suggested = entry.answer; // never suggest a legal answer
-          } catch { /* no suggestion */ }
+    // Required fields still open → question rows (held), or, when only duplicate labels remain, a finish row.
+    const holdFor = async (missing, why, done) => {
+      const ask = missing.filter((f) => why?.get(f) !== 'duplicate-label');
+      if (ask.length) {
+        const rows = new Map();
+        for (const f of ask) {
+          let suggested = '';
+          // ponytail: a second classify call per held field; pass guesses out of resolveFields if cost matters.
+          if (f.label && f.type !== 'file' && !isLegalQuestion(f.label)) {
+            try {
+              const hit = await classify(f.label, bank);
+              const entry = hit?.confidence >= 0.5 && bank.entries.find((e) => e.id === hit.id);
+              if (entry?.kind === 'fact') suggested = entry.answer; // never suggest a legal answer
+            } catch { /* no suggestion */ }
+          }
+          if (f.options?.length) suggested = `Options: ${f.options.join(' | ')}${suggested ? ` (suggested: ${suggested})` : ''}`;
+          const prefix = REASKED[why?.get(f)];
+          const r = row('question', `${prefix ?? ''}${labelOf(f)}`, suggested, labelOf(f));
+          if (prefix) r.reopen = true;
+          rows.set(r.row_id, r); // duplicate labels share one row
         }
-        const r = row('question', labelOf(f), suggested);
-        rows.set(r.row_id, r); // duplicate labels share one row
+        setJob('held', { unresolved: ask.map(labelOf) });
+        return { outcome: 'held', morningRows: [...rows.values()] };
       }
-      setJob('held', { unresolved: missing.map(labelOf) });
-      return { outcome: 'held', morningRows: [...rows.values()] };
-    }
+      // Two fields share a label: no answer can be placed safely, so a human completes the form.
+      setJob('finish', { answers: Object.fromEntries(done.map((r) => [labelOf(r.field), r.value])) });
+      const q = `Finish and submit ${url}\nFill by hand (two fields share each label): ${[...new Set(missing.map(labelOf))].join('; ')}`;
+      return { outcome: 'finish', morningRows: [row('finish & submit', q, '', `finish:${url}`)] };
+    };
+
+    const missing = unresolved.filter((f) => f.required);
+    if (missing.length) return await holdFor(missing, reasons, resolved);
 
     const { skipped } = await fillFields(page, resolved, { vendor });
+    if (vendor === 'greenhouse') {
+      // Filling can reveal conditional questions ("If yes, which visa?"): resolve and fill them, or hold before any click.
+      const seen = new Set(fields.map(labelOf));
+      const added = (await readFields(page)).filter((f) => !seen.has(labelOf(f)));
+      if (added.length) {
+        const more = await resolveFields(added, resolveCtx);
+        const moreMissing = more.unresolved.filter((f) => f.required);
+        if (moreMissing.length) return await holdFor(moreMissing, more.reasons, resolved);
+        skipped.push(...(await fillFields(page, more.resolved, { vendor })).skipped);
+        resolved.push(...more.resolved);
+      }
+    }
     const toTick = (i) => vendor === 'lever' && (i.field.type === 'radio' || i.field.type === 'checkbox');
     const notFilled = skipped.filter((i) => i.field.required && !toTick(i)).map((i) => labelOf(i.field));
     if (notFilled.length) {
-      setJob('held', { unresolved: notFilled });
+      setJob('held', { unresolved: notFilled, reason: 'fill-failed' }); // never re-queued: the user may apply by hand
       return { outcome: 'held', morningRows: [row('verify by hand', `Autopilot could not fill ${notFilled.join(', ')} on ${url}.`, '', `fill-failed:${url}`)] };
     }
 

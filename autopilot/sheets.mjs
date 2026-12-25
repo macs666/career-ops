@@ -80,9 +80,12 @@ export async function upsertMorning(sheetId, token, rows, fetchImpl = fetch) {
   for (const row of byId.values()) {
     const values = MORNING_KEYS.map((k) => row[k] ?? '');
     const i = ids.indexOf(row.row_id);
-    // Existing rows: only the 6 agent-owned columns A:F; G:I (your_answer, go, state) belong to the user.
-    if (i >= 0) updates.push({ range: `Morning!A${i + 2}:F${i + 2}`, values: [values.slice(0, 6)] });
-    else appends.push(values);
+    // Existing rows: only the 6 agent-owned columns A:F; G:I (your_answer, go, state) belong to the user,
+    // except `reopen: true`, which sets State (I) back to open for a question raised again. G/H never.
+    if (i >= 0) {
+      updates.push({ range: `Morning!A${i + 2}:F${i + 2}`, values: [values.slice(0, 6)] });
+      if (row.reopen) updates.push({ range: `Morning!I${i + 2}`, values: [['open']] });
+    } else appends.push(values);
   }
   if (updates.length) await batchWrite(sheetId, token, fetchImpl, updates);
   if (appends.length) await call(token, fetchImpl, `${API}/${sheetId}/values/${enc('Morning!A1')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, 'POST', { values: appends });

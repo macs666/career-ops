@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 import { freshLaunchOptions } from '../../apply-scope.mjs';
-import { applyJob, hasCaptchaChallenge } from '../apply-job.mjs';
+import { applyJob, hasCaptchaChallenge, formUrl, stripReaskPrefix } from '../apply-job.mjs';
 import { loadState, saveState } from '../state.mjs';
 
 const GH = 'https://job-boards.greenhouse.io/acme/jobs/123';
@@ -311,4 +311,92 @@ test('unconfirmed greenhouse click counts 1 toward the daily cap at click time',
   assert.equal(r.outcome, 'verify');
   assert.equal(savedAtClick.submittedByDay['2026-12-25'], 1);
   assert.equal(calls.saveState.at(-1).submittedByDay['2026-12-25'], 1);
+});
+
+// ---- final fix wave ----
+
+test('I5: Lever and Ashby open the form URL, idempotently; others unchanged', async () => {
+  assert.equal(formUrl('https://jobs.lever.co/acme/abc-123'), 'https://jobs.lever.co/acme/abc-123/apply');
+  assert.equal(formUrl('https://jobs.lever.co/acme/abc-123/'), 'https://jobs.lever.co/acme/abc-123/apply');
+  assert.equal(formUrl('https://jobs.lever.co/acme/abc-123/apply'), 'https://jobs.lever.co/acme/abc-123/apply');
+  assert.equal(formUrl('https://jobs.ashbyhq.com/acme/9f1c?utm_source=x'), 'https://jobs.ashbyhq.com/acme/9f1c/application?utm_source=x');
+  assert.equal(formUrl('https://jobs.ashbyhq.com/acme/9f1c/application'), 'https://jobs.ashbyhq.com/acme/9f1c/application');
+  assert.equal(formUrl(GH), GH);
+  const page = fakePage();
+  page.goto = async (u) => { page.went = u; };
+  await applyJob(job(LEVER), deps(page, [field('First Name')]).d);
+  assert.equal(page.went, `${LEVER}/apply`);
+});
+
+test('I1a: a held select/radio question lists its options in suggested', async () => {
+  const sel = field('Country', 'select', { options: ['India', 'Germany'] });
+  const r = await applyJob(job(), deps(fakePage(), [sel]).d);
+  assert.equal(r.morningRows[0].suggested, 'Options: India | Germany');
+});
+
+test('I1b: an answer that matches no option re-raises the same row, prefixed and reopened', async () => {
+  const sel = field('Country', 'select', { options: ['India', 'Germany'] });
+  const first = await applyJob(job(), deps(fakePage(), [sel]).d);
+  const bank = { entries: [{ id: 'country', canonical_question: 'country', aliases: [], answer: 'Atlantis', kind: 'fact' }] };
+  const { d } = deps(fakePage(), [sel], { bank });
+  const r = await applyJob(job(), d);
+  const row = r.morningRows[0];
+  assert.equal(r.outcome, 'held');
+  assert.equal(row.row_id, first.morningRows[0].row_id);
+  assert.equal(row.question, "Answer didn't match an option — Country");
+  assert.equal(row.reopen, true);
+  assert.equal(first.morningRows[0].reopen, undefined);
+  assert.equal(stripReaskPrefix(row.question), 'Country');
+  assert.deepEqual(d.state.jobs['042'].unresolved, ['Country']);
+});
+
+test('I1c: a required field held only for a duplicate label gives a finish row, not questions', async () => {
+  const page = fakePage();
+  const { d } = deps(page, [field('First Name'), field('Start date'), field('Start date')]);
+  const r = await applyJob(job(), d);
+  assert.equal(r.outcome, 'finish');
+  assert.deepEqual(r.morningRows.map((x) => x.type), ['finish & submit']);
+  assert.match(r.morningRows[0].question, /Fill by hand.*Start date/);
+  assert.equal(d.state.jobs['042'].status, 'finish');
+  assert.equal(d.state.jobs['042'].answers['First Name'], 'Muhammed Azhar');
+  assert.equal(page.clicks, 0);
+  // another unknown question alongside: ask that one first
+  const mixed = await applyJob(job(), deps(fakePage(), [field('Start date'), field('Start date'), field('Why Acme?')]).d);
+  assert.deepEqual(mixed.morningRows.map((x) => [x.type, x.question]), [['question', 'Why Acme?']]);
+});
+
+test('I8: a required field that appears after filling holds the greenhouse job before the click', async () => {
+  const page = fakePage();
+  let reads = 0;
+  const visa = field('Which visa do you hold?');
+  const { d, calls } = deps(page, [], { readFields: async () => (reads++ ? [field('First Name'), visa] : [field('First Name')]) });
+  const r = await applyJob(job(), d);
+  assert.equal(r.outcome, 'held');
+  assert.equal(page.clicks, 0);
+  assert.equal(calls.fill, 1);
+  assert.deepEqual(r.morningRows.map((x) => x.question), ['Which visa do you hold?']);
+  assert.deepEqual(d.state.jobs['042'].unresolved, ['Which visa do you hold?']);
+  // once the bank knows it, the new field is filled and the job submits
+  reads = 0;
+  const bank = { entries: [{ id: 'visa', canonical_question: 'which visa do you hold', aliases: [], answer: 'None', kind: 'fact' }] };
+  const ok = deps(fakePage(), [], { bank, readFields: async () => (reads++ ? [field('First Name'), visa] : [field('First Name')]) });
+  const r2 = await applyJob(job(), ok.d);
+  assert.equal(r2.outcome, 'applied');
+  assert.equal(ok.calls.fill, 2);
+  assert.equal(ok.d.state.jobs['042'].answers['Which visa do you hold?'], 'None');
+});
+
+test('verify-by-hand rows tell the user what to type; state records the company', async () => {
+  const r = await applyJob(job(), deps(fakePage({ submitCount: 2 }), [field('First Name')]).d);
+  assert.equal(r.morningRows[0].type, 'verify by hand');
+  assert.equal(r.morningRows[0].suggested, 'Type applied or not applied in Your answer');
+  const { d } = deps(fakePage(), [field('Why Acme?')]);
+  await applyJob(job(), d);
+  assert.equal(d.state.jobs['042'].company, 'Acme');
+});
+
+test('fill-failed holds carry a reason so they are never re-queued', async () => {
+  const { d } = deps(fakePage(), [field('First Name')], { fillFields: async (_p, resolved) => ({ skipped: resolved }) });
+  await applyJob(job(), d);
+  assert.equal(d.state.jobs['042'].reason, 'fill-failed');
 });

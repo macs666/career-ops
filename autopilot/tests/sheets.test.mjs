@@ -124,3 +124,16 @@ test('quota 403 with a long message before reason is still a plain Error', async
   const body = { error: { message: 'x'.repeat(400), errors: [{ reason: 'rateLimitExceeded' }] } };
   await assert.rejects(readMorning('S', 't', fake([[has('values'), resp(403, body)]])), (e) => !(e instanceof SheetsAuthError) && /403/.test(e.message));
 });
+
+test('I1: upsertMorning reopen sets only column I back to open, never G/H', async () => {
+  const f = fake([
+    [(u, i) => u.includes('Morning!A2:A') && !i.method, resp(200, { values: [['a'], ['b']] })],
+    [has('values:batchUpdate'), resp(200, {})],
+  ]);
+  const mk = (row_id, extra = {}) => ({ row_id, type: 'question', company: 'C', role: 'R', question: 'q', suggested: '', your_answer: 'x', go: 'go', state: 'open', ...extra });
+  await upsertMorning('S', 't', [mk('a'), mk('b', { reopen: true })], f);
+  const ranges = f.calls.find((c) => c.url.includes('values:batchUpdate')).body.data.map((d) => [d.range, d.values[0]]);
+  assert.deepEqual(ranges.map(([r]) => r), ['Morning!A2:F2', 'Morning!A3:F3', 'Morning!I3']);
+  assert.deepEqual(ranges[2][1], ['open']);
+  assert.ok(ranges.every(([r]) => !/[GH]\d/.test(r)));
+});
