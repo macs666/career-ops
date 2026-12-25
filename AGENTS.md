@@ -203,7 +203,7 @@ language:
 
 **career-ops is for a few well-matched applications, never mass-application spam.**
 
-- **NEVER submit an application without the user reviewing it first.** Fill forms, draft answers, generate PDFs, but always STOP before clicking Submit/Send/Apply. The user makes the final call.
+- **Submit only through the autopilot gates (`modes/_custom.md` → "Autopilot") or after the user sets `go` on that Sheet row.** Else STOP before Submit/Send/Apply.
 - **Strongly discourage low-fit applications.** Below 4.0/5, explicitly recommend against applying; only proceed if the user has a specific reason to override.
 - **Quality over speed.** A well-targeted application to 5 companies beats a generic blast to 50.
 - **Respect recruiters' time.** Only send what's worth reading.
@@ -215,7 +215,7 @@ Apply reads and searches only this checkout, plus the data root when `CAREER_OPS
 - Do not search `$HOME`. Do not grep or open another career-ops install.
 - Open forms in a Playwright browser this project launches. Run `node apply-scope.mjs launch-options` and pass that object to `chromium.launch`. Do not call `chromium.connect` or `connectOverCDP`. Do not read `DevToolsActivePort`. Do not pass a remote-debugging port or a Chrome user-data directory.
 - If Playwright is unavailable, ask the candidate to paste the questions or share a screenshot.
-- Ethical Use holds: stop before Submit, Send, or Apply, and wait for the candidate to confirm they submitted the form.
+- Ethical Use holds: stop before Submit, Send, or Apply unless the autopilot gates or a Sheet `go` allow it.
 
 ## career-ops Map: ask first
 

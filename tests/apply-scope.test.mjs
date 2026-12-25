@@ -262,7 +262,7 @@ test('apply instructions name the scope guard and stop telling agents to attach 
     assert.match(text, /apply-scope\.mjs/);
     assert.match(text, /DevToolsActivePort/);
   }
-  assert.match(agents, /NEVER submit an application/);
+  assert.match(agents, /Submit only through the autopilot gates/);
   assert.equal(apply.includes('Read active Chrome tab'), false);
 
   const session = readFileSync(join(ROOT, 'web/src/lib/apply/session.ts'), 'utf8');
