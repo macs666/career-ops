@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isRemoteAnywhere, evaluateGates, routeFor } from '../gates.mjs';
+import { isRemoteAnywhere, evaluateGates, routeFor, DAILY_CAP } from '../gates.mjs';
 
 test('remote-anywhere', () => {
   for (const t of ['Remote', 'Remote - Worldwide', 'Anywhere', 'Fully remote (global)']) assert.equal(isRemoteAnywhere(t), true, t);
@@ -51,4 +51,14 @@ test('"<place> only" restriction', () => {
     assert.equal(isRemoteAnywhere('Remote', jd), false, jd);
   for (const jd of ['We hire only senior engineers.', 'AWS only', 'Go only, no Java', 'IT only roles', 'Open to us only if you like it'])
     assert.equal(isRemoteAnywhere('Remote', jd), true, jd);
+});
+
+test('I3: missing tracker rows fail closed; dailyCap overrides the default cap', () => {
+  const job = { company: 'Acme', score: 4.5, location: 'Remote' };
+  assert.match(evaluateGates(job, { today: '2026-12-25', submittedToday: 0 }).reasons[0], /tracker unavailable/);
+  const ctx = { trackerRows: [], today: '2026-12-25', submittedToday: 2 };
+  assert.equal(DAILY_CAP, 10);
+  assert.equal(evaluateGates(job, ctx).pass, true);
+  assert.match(evaluateGates(job, { ...ctx, dailyCap: 2 }).reasons[0], /daily cap of 2/);
+  assert.match(evaluateGates(job, { ...ctx, submittedToday: 0, dailyCap: 0 }).reasons[0], /daily cap of 0/);
 });

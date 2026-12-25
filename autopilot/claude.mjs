@@ -18,13 +18,18 @@ const SCOPES = {
   draft: toolScopeFor('research'),
   pdf: toolScopeFor('pdf'), // local read-only: the CV comes back in a <<cv-html>> envelope
   classify: toolScopeFor('research'),
-  apply: scopeFrom('Read,Bash(node:*),mcp__playwright__*'),
+  // No Bash: the browser is the only actuator. Keeps the user's MCP servers: the repo ships no
+  // Playwright-only --mcp-config to pair with --strict-mcp-config.
+  apply: scopeFrom('Read,mcp__playwright__*'),
 };
+// Same rule as the web worker (claudeCliArgs): a non-writing kind loads zero MCP servers.
+const STRICT_MCP = new Set(['triage', 'evaluate', 'draft', 'pdf', 'classify']);
 
 export function runClaude({ prompt, kind, timeoutMs = 600000, spawn = nodeSpawn }) {
   const scope = SCOPES[kind];
   if (!scope) return Promise.reject(new Error(`unknown kind: ${kind}`));
-  const argv = ['start', PROFILE, '-p', prompt, '--allowedTools', scope.allowed, '--disallowedTools', scope.disallowed];
+  const argv = ['start', PROFILE, '-p', prompt, ...(STRICT_MCP.has(kind) ? ['--strict-mcp-config'] : []),
+    '--allowedTools', scope.allowed, '--disallowedTools', scope.disallowed];
   return new Promise((resolve) => {
     let out = '', err = '', done = false;
     const child = spawn('clauth', argv, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });

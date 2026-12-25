@@ -2,7 +2,7 @@ import { atsVendorOf } from '../ats-vendor.mjs';
 import { isCountryKeyword } from '../providers/_country.mjs';
 
 const MIN_SCORE = 4.0;
-const DAILY_CAP = 10;
+export const DAILY_CAP = 10;
 const COOLDOWN_DAYS = 90;
 const COUNTED = new Set(['applied', 'responded', 'assessment', 'interview', 'offer', 'rejected']);
 const RESTRICTION = /\b(must be based in|must reside in|must be located in|eligible to work in the|authorized to work in the|located in the)\s+\S/i;
@@ -38,11 +38,13 @@ export function evaluateGates(job, ctx) {
   if (!isRemoteAnywhere(job.location, job.jdText)) reasons.push(`not remote-anywhere: "${job.location || ''}"`);
   if ((ctx.blacklist || []).some((b) => String(b).trim().toLowerCase() === name)) reasons.push(`company on blacklist: ${job.company}`);
   const cutoff = Date.parse(ctx.today) - COOLDOWN_DAYS * 864e5;
-  if (ctx.trackerRows.some((r) => String(r.company).trim().toLowerCase() === name
+  if (!Array.isArray(ctx.trackerRows)) reasons.push('tracker unavailable: cannot check the 90-day cooldown');
+  else if (ctx.trackerRows.some((r) => String(r.company).trim().toLowerCase() === name
     && COUNTED.has(String(r.status).toLowerCase()) && !(Date.parse(r.date) <= cutoff))) {  // unparseable date/today => block
     reasons.push(`applied to ${job.company} within last ${COOLDOWN_DAYS} days`);
   }
-  if (ctx.submittedToday >= DAILY_CAP) reasons.push(`daily cap of ${DAILY_CAP} submissions reached`);
+  const cap = ctx.dailyCap ?? DAILY_CAP;
+  if (!(ctx.submittedToday < cap)) reasons.push(`daily cap of ${cap} submissions reached`);
   return { pass: reasons.length === 0, reasons };
 }
 

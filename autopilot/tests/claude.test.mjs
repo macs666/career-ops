@@ -30,7 +30,16 @@ test('argv shape and no blanket approve', async () => {
   }
   const apply = fakeSpawn();
   await runClaude({ prompt: 'p', kind: 'apply', spawn: apply });
-  assert.match(apply.calls[0][apply.calls[0].indexOf('--allowedTools') + 1], /Bash\(node:\*\).*mcp__playwright__\*/);
+  assert.equal(apply.calls[0][apply.calls[0].indexOf('--allowedTools') + 1], 'Read,mcp__playwright__*');
+});
+
+test('I10: apply has no Bash; read-only kinds pass --strict-mcp-config, apply keeps Playwright MCP', async () => {
+  const argvOf = async (kind) => { const s = fakeSpawn(); await runClaude({ prompt: 'p', kind, spawn: s }); return s.calls[0]; };
+  const apply = await argvOf('apply');
+  assert.ok(!/Bash/.test(apply[apply.indexOf('--allowedTools') + 1]));
+  assert.match(apply[apply.indexOf('--disallowedTools') + 1], /\bBash\b/);
+  assert.ok(!apply.includes('--strict-mcp-config'));
+  for (const kind of ['triage', 'evaluate', 'draft', 'pdf', 'classify']) assert.ok((await argvOf(kind)).includes('--strict-mcp-config'), kind);
 });
 
 test('limitHit and timeout', async () => {

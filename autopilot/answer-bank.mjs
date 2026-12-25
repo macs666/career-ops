@@ -15,6 +15,9 @@ export function normalizeQuestion(text) {
 
 const LEGAL_RE = /authoriz|sponsor|visa|citizen|work permit|right to work|legal|disab|veteran|gender|race|ethnic|pronoun|sexual orientation|background check|criminal|convict/i;
 export const isLegalQuestion = (text) => LEGAL_RE.test(text);
+// Pay questions differ by currency/period ("USD" vs "INR", hourly vs yearly): exact/alias only, never the classifier.
+const SALARY_RE = /salary|compensation|\bctc\b|\bpay\b|\brate\b|remuneration/i;
+export const isSalaryQuestion = (text) => SALARY_RE.test(text);
 
 export function loadBank(path = defaultPath()) {
   if (!existsSync(path)) return { entries: [] };
@@ -38,7 +41,7 @@ export async function matchQuestion(bank, question, { classify } = {}) {
   if (exact) return { entry: exact, via: 'exact' };
   const alias = bank.entries.find((e) => e.aliases?.includes(q));
   if (alias) return { entry: alias, via: 'alias' };
-  if (!classify || isLegalQuestion(question)) return null;
+  if (!classify || isLegalQuestion(question) || isSalaryQuestion(question)) return null;
   const hit = await classify(question, bank);
   const entry = hit && hit.confidence >= 0.9 && bank.entries.find((e) => e.id === hit.id);
   if (!entry || entry.kind !== 'fact') return null;
