@@ -3,7 +3,7 @@
 // in 'submitting' (or 'applied') is never clicked again, only surfaced for a human.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCodeRoot } from '../path-resolver.mjs';
 import { defaultLaunchOptions } from '../apply-scope.mjs';
@@ -13,11 +13,14 @@ import { routeFor } from './gates.mjs';
 import * as form from './form.mjs';
 import { loadBank, saveBank as realSaveBank, normalizeQuestion, isLegalQuestion } from './answer-bank.mjs';
 import { classifyQuestion } from './claude.mjs';
-import { loadState, saveState as realSaveState } from './state.mjs';
+import { loadState, saveState as realSaveState, writeFileAtomic } from './state.mjs';
 
 const VENDOR = { 'submit-greenhouse': 'greenhouse', 'fill-lever': 'lever', 'fill-ashby': 'ashby' };
 const SUBMIT_SEL = 'button[type=submit], input[type=submit]';
 const SUCCESS_WAIT_S = 20;
+// Only a visible challenge (popup or checkbox) needs a human; Greenhouse boards often load an invisible badge.
+const CAPTCHA_SEL = 'iframe[src*="recaptcha"][src*="bframe"]:visible, iframe[src*="recaptcha"][src*="anchor"]:not([src*="size=invisible"]):visible';
+export const hasCaptchaChallenge = async (page) => (await page.locator(CAPTCHA_SEL).count()) > 0;
 
 const sha1 = (s) => createHash('sha1').update(s).digest('hex');
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -46,7 +49,7 @@ export async function applyJob(job, opts = {}) {
   const {
     dryRun = false, profile, draft,
     saveState = realSaveState, saveBank = realSaveBank, setStatus = defaultSetStatus,
-    readReport = (p) => readFileSync(p, 'utf8'), writeReport = (p, t) => writeFileSync(p, t),
+    readReport = (p) => readFileSync(p, 'utf8'), writeReport = writeFileAtomic,
     readFields = form.readFields, resolveFields = form.resolveFields,
     fillFields = form.fillFields, detectSuccess = form.detectSuccess,
     now = () => new Date(),
@@ -57,12 +60,14 @@ export async function applyJob(job, opts = {}) {
   const n = job.reportNum;
   const url = job.applyUrl;
 
-  const row = (type, question, suggested = '') => ({
-    row_id: `${n}:${slug(type)}:${sha1(normalizeQuestion(question || '')).slice(0, 8)}`,
+  // key: what identifies the row across runs (defaults to the question text).
+  const row = (type, question, suggested = '', key = question) => ({
+    row_id: `${n}:${slug(type)}:${sha1(normalizeQuestion(key || '')).slice(0, 8)}`,
     type, company: job.company, role: job.role, question, suggested: String(suggested ?? ''),
     your_answer: '', go: '', state: 'open',
   });
   const setJob = (status, extra = {}) => {
+    if (dryRun) return; // a dry run leaves no persistent trace
     state.jobs[n] = { status, ...extra, updated: now().toISOString() };
     saveState(state);
   };
@@ -97,7 +102,7 @@ export async function applyJob(job, opts = {}) {
 
     const { resolved, unresolved } = await resolveFields(fields,
       { bank, profile, cvPdfPath: job.cvPdfPath, reportPath: job.reportPath, vendor, classify, draft });
-    if (resolved.some((r) => r.via === 'classified')) saveBank(bank);
+    if (!dryRun && resolved.some((r) => r.via === 'classified')) saveBank(bank);
 
     const missing = unresolved.filter((f) => f.required);
     if (missing.length) {
@@ -108,7 +113,8 @@ export async function applyJob(job, opts = {}) {
         if (f.label && f.type !== 'file' && !isLegalQuestion(f.label)) {
           try {
             const hit = await classify(f.label, bank);
-            suggested = bank.entries.find((e) => e.id === hit?.id)?.answer ?? '';
+            const entry = hit?.confidence >= 0.5 && bank.entries.find((e) => e.id === hit.id);
+            if (entry?.kind === 'fact') suggested = entry.answer; // never suggest a legal answer
           } catch { /* no suggestion */ }
         }
         const r = row('question', labelOf(f), suggested);
@@ -123,16 +129,16 @@ export async function applyJob(job, opts = {}) {
     const notFilled = skipped.filter((i) => i.field.required && !toTick(i)).map((i) => labelOf(i.field));
     if (notFilled.length) {
       setJob('held', { unresolved: notFilled });
-      return { outcome: 'held', morningRows: [row('verify by hand', `Autopilot could not fill ${notFilled.join(', ')} on ${url}.`)] };
+      return { outcome: 'held', morningRows: [row('verify by hand', `Autopilot could not fill ${notFilled.join(', ')} on ${url}.`, '', `fill-failed:${url}`)] };
     }
 
     const answers = Object.fromEntries(resolved.map((r) => [labelOf(r.field), r.value]));
-    const captcha = vendor === 'greenhouse' && (await page.locator('iframe[src*="recaptcha"]').count()) > 0;
+    const captcha = vendor === 'greenhouse' && (await hasCaptchaChallenge(page));
     if (vendor !== 'greenhouse' || captcha) {
       setJob('finish', { answers });
       const ticks = skipped.filter(toTick).map((i) => `${labelOf(i.field)} → ${fmt(i.value)}`);
       const q = `Finish and submit ${url}${ticks.length ? `\nTick by hand: ${ticks.join('; ')}` : ''}`;
-      return { outcome: 'finish', morningRows: [row('finish & submit', q)] };
+      return { outcome: 'finish', morningRows: [row('finish & submit', q, '', `finish:${url}`)] };
     }
 
     // Exactly one submit control, or no click at all.

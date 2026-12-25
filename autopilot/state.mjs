@@ -1,5 +1,5 @@
 // Crash-safe autopilot state: data/autopilot/state.json, written atomically.
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, openSync, writeSync, fsyncSync, closeSync, renameSync, existsSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { getDataRoot } from '../path-resolver.mjs';
 
@@ -13,9 +13,20 @@ export function loadState(path = defaultPath()) {
   return { jobs: s.jobs ?? {}, submittedByDay: s.submittedByDay ?? {} };
 }
 
+// tmp + fsync + rename: a crash or power loss leaves the old file or the new one, never a torn one.
+export function writeFileAtomic(path, text) {
+  const tmp = `${path}.tmp`;
+  const fd = openSync(tmp, 'w');
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, path);
+}
+
 export function saveState(state, path = defaultPath()) {
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-  renameSync(tmp, path);
+  writeFileAtomic(path, `${JSON.stringify(state, null, 2)}\n`);
 }

@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyJob } from '../apply-job.mjs';
+import { createHash } from 'node:crypto';
+import { chromium } from 'playwright';
+import { freshLaunchOptions } from '../../apply-scope.mjs';
+import { applyJob, hasCaptchaChallenge } from '../apply-job.mjs';
 import { loadState, saveState } from '../state.mjs';
 
 const GH = 'https://job-boards.greenhouse.io/acme/jobs/123';
@@ -194,6 +197,98 @@ test('agent route returns an approve row without opening a page', async () => {
   assert.equal(r.outcome, 'agent');
   assert.equal(r.morningRows[0].type, 'approve agent apply');
   assert.equal(calls.newPage, undefined);
+});
+
+test('a classifier hit on a legal entry is never suggested', async () => {
+  const bank = { entries: [{ id: 'spons', canonical_question: 'will you require sponsorship', aliases: [], answer: 'No', kind: 'legal' }] };
+  const { d } = deps(fakePage(), [field('Do you require employer support to work in the UK?')], {
+    bank, classify: async () => ({ id: 'spons', confidence: 0.8 }),
+  });
+  const r = await applyJob(job(), d);
+  assert.equal(r.outcome, 'held');
+  assert.equal(r.morningRows[0].suggested, '');
+});
+
+test('a fact hit suggests only at confidence >= 0.5', async () => {
+  const bank = { entries: [{ id: 'city', canonical_question: 'where do you live', aliases: [], answer: 'Kochi', kind: 'fact' }] };
+  for (const [confidence, want] of [[0.6, 'Kochi'], [0.3, '']]) {
+    const { d } = deps(fakePage(), [field('Which town are you in?', 'textarea', { required: true })], {
+      bank, classify: async () => ({ id: 'city', confidence }),
+    });
+    const r = await applyJob(job(), d);
+    assert.equal(r.morningRows[0].suggested, want);
+  }
+});
+
+test('dry run never saves the bank or the state', async () => {
+  const bank = () => ({ entries: [{ id: 'yrs', canonical_question: 'years of experience', aliases: [], answer: '8', kind: 'fact' }] });
+  const classify = async (q) => (/years/.test(q) ? { id: 'yrs', confidence: 0.95 } : null);
+  const cases = [
+    [GH, [field('How many years have you worked?')], {}, 'dry-run'],
+    [GH, [field('How many years have you worked?'), field('Why Acme?')], {}, 'held'],
+    [LEVER, [field('How many years have you worked?')], {}, 'finish'],
+    ['https://acme.workday.com/jobs/1', [], {}, 'agent'],
+    [GH, [field('First Name')], { submitCount: 0 }, 'verify'],
+  ];
+  for (const [url, fields, pageOpts, outcome] of cases) {
+    const page = fakePage(pageOpts);
+    const { d, calls } = deps(page, fields, { dryRun: true, bank: bank(), classify });
+    const r = await applyJob(job(url), d);
+    assert.equal(r.outcome, outcome);
+    assert.equal(calls.saveBank, 0, outcome);
+    assert.equal(calls.saveState.length, 0, outcome);
+    assert.deepEqual(d.state.jobs, {});
+    assert.equal(page.clicks, 0);
+  }
+});
+
+test('finish row id is stable when the details change', async () => {
+  const radio = (label) => field(label, 'radio', { options: ['Yes', 'No'] });
+  const bank = { entries: ['a', 'b'].map((x) => ({ id: x, canonical_question: `q ${x}`, aliases: [], answer: 'Yes', kind: 'fact' })) };
+  const run = async (fields) => {
+    const { d } = deps(fakePage(), fields, { bank, fillFields: async (_p, res) => ({ skipped: res.filter((x) => x.field.type === 'radio') }) });
+    return (await applyJob(job(LEVER), d)).morningRows[0];
+  };
+  const a = await run([radio('Q a')]);
+  const b = await run([radio('Q a'), radio('Q b')]);
+  assert.notEqual(a.question, b.question);
+  assert.equal(a.row_id, b.row_id);
+  assert.equal(a.row_id, `042:finish-submit:${createHash('sha1').update(`finish:${LEVER}`).digest('hex').slice(0, 8)}`);
+});
+
+test('click rejects: verify, persisted state stays submitting', async () => {
+  const page = fakePage({ onClick: () => { throw new Error('detached'); } });
+  const { d, calls } = deps(page, [field('First Name')]);
+  const r = await applyJob(job(), d);
+  assert.equal(r.outcome, 'verify');
+  assert.equal(r.morningRows[0].type, 'verify by hand');
+  assert.equal(calls.saveState.at(-1).jobs['042'].status, 'submitting');
+});
+
+test('set-status fails after detected success: still counted, plus a verify row', async () => {
+  const { d, calls } = deps(fakePage(), [field('First Name')], { setStatus: () => { throw new Error('tracker locked'); } });
+  const r = await applyJob(job(), d);
+  assert.equal(r.outcome, 'applied');
+  assert.equal(r.morningRows.length, 1);
+  assert.equal(r.morningRows[0].type, 'verify by hand');
+  assert.equal(calls.saveState.at(-1).submittedByDay['2026-12-25'], 1);
+  assert.equal(calls.saveState.at(-1).jobs['042'].status, 'applied');
+});
+
+test('only a visible reCAPTCHA challenge counts, not the invisible badge', async () => {
+  const browser = await chromium.launch(freshLaunchOptions({ headless: true }));
+  try {
+    const page = await browser.newPage();
+    const frame = (src, style = '') => `<iframe style="${style}" src="data:text/html,x#${src}"></iframe>`;
+    const check = async (html) => { await page.setContent(html); return hasCaptchaChallenge(page); };
+    assert.equal(await check(frame('recaptcha/api2/anchor?size=invisible')), false);
+    assert.equal(await check(frame('recaptcha/api2/bframe', 'visibility:hidden')), false);
+    assert.equal(await check(frame('recaptcha/api2/anchor?size=invisible') + frame('recaptcha/api2/bframe', 'visibility:hidden')), false);
+    assert.equal(await check(frame('recaptcha/api2/anchor?size=normal')), true);
+    assert.equal(await check(frame('recaptcha/api2/bframe')), true);
+  } finally {
+    await browser.close();
+  }
 });
 
 test('state round-trips atomically and creates the directory', () => {
