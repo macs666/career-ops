@@ -1,0 +1,72 @@
+// Headless Claude worker wrapper: every run goes through `clauth start MazharCS`.
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { toolScopeFor, scopeFrom } from '../web/src/lib/claude-invocation.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const PROFILE = 'MazharCS';
+const LIMIT_RE = /usage limit|rate limit|limit reached/i;
+
+// triage/evaluate/draft/classify are read-only (network read for the posting); apply drives the browser.
+const SCOPES = {
+  triage: toolScopeFor('evaluate'),
+  evaluate: toolScopeFor('evaluate'),
+  draft: toolScopeFor('research'),
+  classify: toolScopeFor('research'),
+  apply: scopeFrom('Read,Bash(node:*),mcp__playwright__*'),
+};
+
+export function runClaude({ prompt, kind, timeoutMs = 600000, spawn = nodeSpawn }) {
+  const scope = SCOPES[kind];
+  if (!scope) return Promise.reject(new Error(`unknown kind: ${kind}`));
+  const argv = ['start', PROFILE, '-p', prompt, '--allowedTools', scope.allowed, '--disallowedTools', scope.disallowed];
+  return new Promise((resolve) => {
+    let out = '', err = '', done = false;
+    const child = spawn('clauth', argv, { cwd: ROOT });
+    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+    const timer = setTimeout(() => { child.kill?.(); finish({ ok: false, text: out, limitHit: false }); }, timeoutMs);
+    child.stdout?.on('data', (d) => { out += d; });
+    child.stderr?.on('data', (d) => { err += d; });
+    child.on('error', (e) => finish({ ok: false, text: String(e.message), limitHit: false }));
+    child.on('close', (code) => finish({
+      ok: code === 0,
+      text: out,
+      limitHit: code !== 0 && LIMIT_RE.test(out + err),
+    }));
+  });
+}
+
+export async function classifyQuestion(bank, question, { run = runClaude } = {}) {
+  const list = bank.entries.map((e) => `${e.id}: ${e.canonical_question}`).join('\n');
+  const prompt = `Match the form question to the closest answer-bank entry.\n\nEntries:\n${list}\n\nQuestion: ${question}\n\nReply with ONLY JSON {"id": "<entry id>", "confidence": <0-1>}, or null if nothing fits.`;
+  const r = await run({ prompt, kind: 'classify', timeoutMs: 120000 });
+  if (!r.ok) return null;
+  try {
+    const m = r.text.match(/\{[\s\S]*\}|\bnull\b/);
+    const j = m && JSON.parse(m[0]);
+    if (!j || typeof j.id !== 'string' || typeof j.confidence !== 'number') return null;
+    return { id: j.id, confidence: j.confidence };
+  } catch { return null; }
+}
+
+function verifyViaCli(file) {
+  const args = ['verify-cv-facts.mjs', file, '--source', 'cv.md'];
+  if (existsSync(join(ROOT, 'article-digest.md'))) args.push('--source', 'article-digest.md');
+  return spawnSync('node', args, { cwd: ROOT, stdio: 'ignore' }).status === 0;
+}
+
+export async function draftFreeText({ question, reportPath }, { run = runClaude, verify = verifyViaCli } = {}) {
+  const prompt = `Answer this job application question: "${question}"\nUse ONLY facts from cv.md and the evaluation report at ${reportPath}. Invent nothing. Under 150 words. Output the answer text only.`;
+  const r = await run({ prompt, kind: 'draft', timeoutMs: 180000 });
+  const text = r.ok && r.text.trim();
+  if (!text) return null;
+  const dir = mkdtempSync(join(tmpdir(), 'autopilot-draft-'));
+  try {
+    const file = join(dir, 'draft.md');
+    writeFileSync(file, text);
+    return verify(file) ? text : null;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}

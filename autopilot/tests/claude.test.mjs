@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { runClaude, classifyQuestion, draftFreeText } from '../claude.mjs';
+
+function fakeSpawn({ code = 0, stdout = '', stderr = '', hang = false } = {}) {
+  const calls = [];
+  const fn = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    const c = new EventEmitter();
+    c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+    c.killed = false; c.kill = () => { c.killed = true; };
+    if (!hang) setImmediate(() => { c.stdout.emit('data', stdout); c.stderr.emit('data', stderr); c.emit('close', code); });
+    return c;
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test('argv shape and no blanket approve', async () => {
+  for (const kind of ['triage', 'evaluate', 'draft', 'classify', 'apply']) {
+    const spawn = fakeSpawn({ stdout: 'hi' });
+    const r = await runClaude({ prompt: 'p', kind, spawn });
+    assert.deepEqual(r, { ok: true, text: 'hi', limitHit: false });
+    const argv = spawn.calls[0];
+    assert.equal(argv[0], 'clauth');
+    assert.deepEqual(argv.slice(1, 3), ['start', 'MazharCS']);
+    assert.ok(argv.includes('-p') && argv.includes('--allowedTools') && argv.includes('--disallowedTools'));
+    assert.ok(!argv.includes('--dangerously-skip-permissions'));
+  }
+  const apply = fakeSpawn();
+  await runClaude({ prompt: 'p', kind: 'apply', spawn: apply });
+  assert.match(apply.calls[0][apply.calls[0].indexOf('--allowedTools') + 1], /Bash\(node:\*\).*mcp__playwright__\*/);
+});
+
+test('limitHit and timeout', async () => {
+  const r = await runClaude({ prompt: 'p', kind: 'triage', spawn: fakeSpawn({ code: 1, stderr: 'Claude usage limit reached' }) });
+  assert.equal(r.ok, false); assert.equal(r.limitHit, true);
+  const r2 = await runClaude({ prompt: 'p', kind: 'triage', spawn: fakeSpawn({ code: 1, stderr: 'boom' }) });
+  assert.equal(r2.limitHit, false);
+  const r3 = await runClaude({ prompt: 'p', kind: 'triage', timeoutMs: 10, spawn: fakeSpawn({ hang: true }) });
+  assert.deepEqual(r3, { ok: false, text: '', limitHit: false });
+});
+
+test('classifyQuestion parses defensively', async () => {
+  const bank = { entries: [{ id: 'a', canonical_question: 'Why us?' }] };
+  const mk = (text, ok = true) => async () => ({ ok, text, limitHit: false });
+  assert.deepEqual(await classifyQuestion(bank, 'q', { run: mk('```json\n{"id":"a","confidence":0.9}\n```') }), { id: 'a', confidence: 0.9 });
+  assert.equal(await classifyQuestion(bank, 'q', { run: mk('null') }), null);
+  assert.equal(await classifyQuestion(bank, 'q', { run: mk('not json {') }), null);
+  assert.equal(await classifyQuestion(bank, 'q', { run: mk('{"id":"a"}') }), null);
+  assert.equal(await classifyQuestion(bank, 'q', { run: mk('', false) }), null);
+  let prompt; await classifyQuestion(bank, 'q', { run: async (o) => { prompt = o.prompt; return { ok: true, text: 'null' }; } });
+  assert.match(prompt, /a: Why us\?/);
+});
+
+test('draftFreeText gates on verify', async () => {
+  const run = async () => ({ ok: true, text: ' My answer ', limitHit: false });
+  assert.equal(await draftFreeText({ question: 'q', reportPath: 'r.md' }, { run, verify: () => true }), 'My answer');
+  assert.equal(await draftFreeText({ question: 'q', reportPath: 'r.md' }, { run, verify: () => false }), null);
+  assert.equal(await draftFreeText({ question: 'q', reportPath: 'r.md' }, { run: async () => ({ ok: false, text: '' }), verify: () => true }), null);
+});
