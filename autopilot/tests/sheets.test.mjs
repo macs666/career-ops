@@ -55,8 +55,10 @@ test('upsertMorning updates by row_id and appends new', async () => {
   await upsertMorning('S', 't', [mk('b', 'new b'), mk('z', 'new z')], f);
   const upd = f.calls.find((c) => c.url.includes('values:batchUpdate')).body;
   assert.equal(upd.data.length, 1);
-  assert.equal(upd.data[0].range, 'Morning!A3:I3');
+  assert.equal(upd.data[0].range, 'Morning!A3:F3');
+  assert.equal(upd.data[0].values[0].length, 6);
   assert.equal(upd.data[0].values[0][4], 'new b');
+  assert.ok(upd.data.every((d) => !/[G-I]\d/.test(d.range)));
   const app = f.calls.find((c) => c.url.includes(':append')).body;
   assert.equal(app.values.length, 1);
   assert.equal(app.values[0][0], 'z');
@@ -98,4 +100,22 @@ test('authUrl has scopes and offline consent', () => {
   assert.equal(u.searchParams.get('prompt'), 'consent');
   assert.match(u.searchParams.get('scope'), /spreadsheets.*gmail\.readonly/);
   assert.equal(u.searchParams.get('redirect_uri'), 'http://127.0.0.1:1234');
+});
+
+test('upsertMorning throws on missing row_id and dedupes (last wins)', async () => {
+  const mk = (row_id, q) => ({ row_id, question: q });
+  await assert.rejects(upsertMorning('S', 't', [mk(undefined, 'x')], fake([])), /row_id/);
+  const f = fake([
+    [(u, i) => u.includes('Morning!A2:A') && !i.method, resp(200, { values: [['a']] })],
+    [has('values:batchUpdate'), resp(200, {})],
+  ]);
+  await upsertMorning('S', 't', [mk('a', 'one'), mk('a', 'two')], f);
+  const d = f.calls.find((c) => c.url.includes('values:batchUpdate')).body.data;
+  assert.equal(d.length, 1);
+  assert.equal(d[0].values[0][4], 'two');
+});
+
+test('403 rate/quota is a plain Error, other 403 is SheetsAuthError', async () => {
+  const quota = fake([[has('values'), resp(403, { error: { errors: [{ reason: 'rateLimitExceeded' }] } })]]);
+  await assert.rejects(readMorning('S', 't', quota), (e) => !(e instanceof SheetsAuthError) && /403/.test(e.message));
 });

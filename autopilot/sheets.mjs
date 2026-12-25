@@ -34,9 +34,11 @@ async function call(token, fetchImpl, url, method, body) {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (res.status === 401 || res.status === 403) throw new SheetsAuthError(`sheets API ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  if (!res.ok) throw new Error(`sheets API ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  return res.json();
+  if (res.ok) return res.json();
+  const text = (await res.text()).slice(0, 200);
+  const rate = /rateLimitExceeded|userRateLimitExceeded|quotaExceeded/.test(text);
+  if (res.status === 401 || (res.status === 403 && !rate)) throw new SheetsAuthError(`sheets API ${res.status}: ${text}`);
+  throw new Error(`sheets API ${res.status}: ${text}`);
 }
 
 const getRange = (id, token, f, range) => call(token, f, `${API}/${id}/values/${enc(range)}`).then((r) => r.values || []);
@@ -52,6 +54,7 @@ export async function ensureTabs(sheetId, token, fetchImpl = fetch) {
   await batchWrite(sheetId, token, fetchImpl, missing.map((t) => ({ range: `${t}!A1`, values: [tabs[t]] })));
 }
 
+// Clear-then-write leaves a brief empty window; acceptable for a one-way mirror.
 export async function syncApplications(sheetId, token, trackerRows, fetchImpl = fetch) {
   await call(token, fetchImpl, `${API}/${sheetId}/values/${enc('Applications!A2:K')}:clear`, 'POST', {});
   if (!trackerRows.length) return;
@@ -66,12 +69,18 @@ export async function readMorning(sheetId, token, fetchImpl = fetch) {
 const rowIds = async (sheetId, token, f) => (await getRange(sheetId, token, f, 'Morning!A2:A')).map((r) => r[0]);
 
 export async function upsertMorning(sheetId, token, rows, fetchImpl = fetch) {
+  const byId = new Map();
+  for (const row of rows) {
+    if (!row.row_id) throw new Error('upsertMorning: row without row_id');
+    byId.set(row.row_id, row); // last wins
+  }
   const ids = await rowIds(sheetId, token, fetchImpl);
   const updates = [], appends = [];
-  for (const row of rows) {
+  for (const row of byId.values()) {
     const values = MORNING_KEYS.map((k) => row[k] ?? '');
     const i = ids.indexOf(row.row_id);
-    if (i >= 0) updates.push({ range: `Morning!A${i + 2}:I${i + 2}`, values: [values] });
+    // Existing rows: only the 6 agent-owned columns A:F; G:I (your_answer, go, state) belong to the user.
+    if (i >= 0) updates.push({ range: `Morning!A${i + 2}:F${i + 2}`, values: [values.slice(0, 6)] });
     else appends.push(values);
   }
   if (updates.length) await batchWrite(sheetId, token, fetchImpl, updates);
