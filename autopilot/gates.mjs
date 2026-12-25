@@ -7,12 +7,14 @@ const COOLDOWN_DAYS = 90;
 const COUNTED = new Set(['applied', 'responded', 'assessment', 'interview', 'offer', 'rejected']);
 const RESTRICTION = /\b(must be based in|must reside in|must be located in|eligible to work in the|authorized to work in the|located in the)\s+\S/i;
 const REGIONS = new Set(['eu', 'emea', 'apac', 'latam', 'europe', 'north america', 'south america', 'asia', 'africa', 'oceania', 'dach', 'nordics', 'eea', 'uk']);
+const TECH_ACRONYMS = new Set(['IT', 'AI', 'ML', 'QA', 'UI', 'UX', 'PM', 'HR', 'BI']);
 // "Ireland only", "the United Kingdom only", "EMEA only": a country/region right before "only".
 function hasOnlyRestriction(text) {
-  for (const m of text.matchAll(/((?:[\p{L}.]+\s+){0,2}[\p{L}.]+)\s+only\b/gu)) {
+  for (const m of text.matchAll(/((?:[\p{L}.]+\s+){0,2}[\p{L}.]+)\s+only\b/giu)) {
     const words = m[1].split(/\s+/);
     for (let n = 1; n <= words.length; n++) {
       const t = words.slice(-n).join(' ').replace(/^the\s+/i, '');
+      if (t.length === 2 && (t !== t.toUpperCase() || TECH_ACRONYMS.has(t))) continue; // bare ISO code: uppercase, not "IT"/"AI"
       if (REGIONS.has(t.toLowerCase()) || isCountryKeyword(t)) return true;
     }
   }
