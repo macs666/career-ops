@@ -30,3 +30,18 @@ test('routing', () => {
   assert.equal(routeFor('https://jobs.ashbyhq.com/x/abc'), 'fill-ashby');
   assert.equal(routeFor('https://acme.wd1.myworkdayjobs.com/x'), 'agent');
 });
+
+test('fail-closed edges', () => {
+  const row = (date) => ({ trackerRows: [{ company: 'Acme', status: 'Applied', date }], submittedToday: 0, today: '2026-12-25', blacklist: [] });
+  const job = { company: 'Acme', score: 4.5, location: 'Remote' };
+  assert.match(evaluateGates(job, row('')).reasons[0], /90 days/);
+  assert.match(evaluateGates(job, row('not-a-date')).reasons[0], /90 days/);
+  assert.match(evaluateGates(job, { ...row('2026-01-01'), today: 'garbage' }).reasons[0], /90 days/);
+  assert.equal(evaluateGates(job, row('2026-09-26')).pass, true); // exactly 90 days before: no block
+  assert.equal(evaluateGates(job, row('2026-09-27')).pass, false);
+  const { blacklist, ...noBl } = row('2026-01-01');
+  assert.equal(evaluateGates(job, noBl).pass, true);
+  for (const jd of ['You must be located in Germany.', 'Must be authorized to work in the US.', 'US only', 'EU only.'])
+    assert.equal(isRemoteAnywhere('Remote', jd), false, jd);
+  assert.equal(isRemoteAnywhere('Remote', 'We are a fast-growing team. Only the curious apply.'), true);
+});
