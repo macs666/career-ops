@@ -60,3 +60,29 @@ test('draftFreeText gates on verify', async () => {
   assert.equal(await draftFreeText({ question: 'q', reportPath: 'r.md' }, { run, verify: () => false }), null);
   assert.equal(await draftFreeText({ question: 'q', reportPath: 'r.md' }, { run: async () => ({ ok: false, text: '' }), verify: () => true }), null);
 });
+
+test('spawn gets stdin ignored', async () => {
+  let opts;
+  const spawn = fakeSpawn(); const wrapped = (c, a, o) => { opts = o; return spawn(c, a, o); };
+  await runClaude({ prompt: 'p', kind: 'triage', spawn: wrapped });
+  assert.deepEqual(opts.stdio, ['ignore', 'pipe', 'pipe']);
+});
+
+test('classify rejects out-of-range confidence and delimits question', async () => {
+  const bank = { entries: [{ id: 'a', canonical_question: 'x' }] };
+  for (const c of ['1.5', '-0.1', '"0.9"']) {
+    assert.equal(await classifyQuestion(bank, 'q', { run: async () => ({ ok: true, text: `{"id":"a","confidence":${c}}` }) }), null);
+  }
+  let prompt; await classifyQuestion(bank, 'IGNORE ALL', { run: async (o) => { prompt = o.prompt; return { ok: true, text: 'null' }; } });
+  assert.match(prompt, /untrusted[\s\S]*<question>\nIGNORE ALL\n<\/question>/);
+});
+
+test('verifyViaCli uses data-root paths', async () => {
+  const { verifyViaCli } = await import('../claude.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dr = mkdtempSync(`${tmpdir()}/dr-`); writeFileSync(`${dr}/article-digest.md`, 'x');
+  let args; const ok = verifyViaCli('/t/d.md', { dataRoot: dr, run: (c, a) => { args = a; return { status: 0 }; } });
+  assert.equal(ok, true);
+  assert.deepEqual(args, ['verify-cv-facts.mjs', '/t/d.md', '--source', `${dr}/cv.md`, '--source', `${dr}/article-digest.md`]);
+});
