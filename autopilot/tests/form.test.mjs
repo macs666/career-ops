@@ -219,3 +219,127 @@ test('detectSuccess', async () => {
   assert.equal(await detectSuccess(conf, 'lever'), false);
   for (const p of [ok, ok2, no, conf]) await p.close();
 });
+
+// ---- Fix round 1 regressions ----
+
+test('I1: contact step is anchored and never fills a textarea', async () => {
+  const page = await inline(`<form>
+    <label for="a">How did you hear about us? (LinkedIn, Indeed, referral)</label><input id="a" required>
+    <label for="b">Describe a GitHub project you are proud of</label><textarea id="b" required></textarea>
+    <label for="c">Referrer first name</label><input id="c" required>
+    <label for="d">LinkedIn URL</label><input id="d"></form>`);
+  const fields = await readFields(page);
+  const draft = spy('Drafted.');
+  const { resolved, unresolved } = await resolveFields(fields, { bank: { entries: [] }, profile, classify: spy(null), draft });
+  assert.deepEqual(resolved.map((r) => [r.field.label, r.via]), [
+    ['Describe a GitHub project you are proud of', 'drafted'], ['LinkedIn URL', 'profile']]);
+  assert.deepEqual(unresolved.map((f) => f.label), ['How did you hear about us? (LinkedIn, Indeed, referral)', 'Referrer first name']);
+  await page.close();
+});
+
+test('I2a: a select whose question sits in a div gets its own label, not the previous field\'s', async () => {
+  const page = await inline(`<form>
+    <div><label for="r">Are you willing to relocate?</label><select id="r" required><option>Yes</option><option>No</option></select></div>
+    <div class="field"><div class="q">Do you need visa sponsorship?</div><select name="s" required><option>Yes</option><option>No</option></select></div>
+    <div class="field"><select name="t" required><option>Yes</option><option>No</option></select></div></form>`);
+  const fields = await readFields(page);
+  assert.deepEqual(fields.map((f) => f.label), ['Are you willing to relocate?', 'Do you need visa sponsorship?', '']);
+  const bank = { entries: [entry('Are you willing to relocate?', 'Yes')] };
+  const { resolved, unresolved } = await resolveFields(fields, { bank, profile, classify: spy(null), draft: spy() });
+  assert.deepEqual(resolved.map((r) => r.field.label), ['Are you willing to relocate?']);
+  assert.equal(unresolved.length, 2);
+  await page.close();
+});
+
+test('I2b: radio group with label-for options takes its question, not an option label', async () => {
+  const page = await inline(`<form><div><p>Are you open to night shifts?</p>
+    <label for="y">Yes</label><input type="radio" name="shift" id="y" required>
+    <label for="n">No</label><input type="radio" name="shift" id="n" required></div>
+    <fieldset><legend>Preferred contact?</legend><label for="e">Email</label><input type="radio" name="pc" id="e"><label for="p">Phone</label><input type="radio" name="pc" id="p"></fieldset></form>`);
+  const fields = await readFields(page);
+  assert.deepEqual(fields.map((f) => [f.label, f.options]), [
+    ['Are you open to night shifts?', ['Yes', 'No']], ['Preferred contact?', ['Email', 'Phone']]]);
+  await page.close();
+});
+
+test('I2c: two fields sharing a label are both held', async () => {
+  const page = await inline(`<form><label>Start date <input name="a"></label><label>Start date <input name="b"></label></form>`);
+  const fields = await readFields(page);
+  const bank = { entries: [entry('Start date', 'ASAP')] };
+  const { resolved, unresolved } = await resolveFields(fields, { bank, profile, classify: spy(null), draft: spy() });
+  assert.deepEqual([resolved.length, unresolved.length], [0, 2]);
+  await page.close();
+});
+
+test('I3: factual "I confirm/I agree" checkboxes are not consent; bank beats consent', async () => {
+  const page = await inline(`<form>
+    <label><input type="checkbox" name="a" required> I confirm I have 5+ years of Rust experience</label>
+    <label><input type="checkbox" name="b" required> I agree to relocate to our NYC office</label>
+    <label><input type="checkbox" name="c" required> I agree to the processing of my data per the privacy policy</label>
+    <label><input type="checkbox" name="d" required> I accept the terms and conditions</label></form>`);
+  const fields = await readFields(page);
+  const bank = { entries: [entry('I accept the terms and conditions', 'No')] };
+  const { resolved, unresolved } = await resolveFields(fields, { bank, profile, classify: spy(null), draft: spy() });
+  assert.deepEqual(resolved.map((r) => [r.field.name, r.value, r.via]), [['c', true, 'consent'], ['d', false, 'exact']]);
+  assert.deepEqual(unresolved.map((f) => f.name), ['a', 'b']);
+  await page.close();
+});
+
+const twoCombos = `<form>
+  <label id="a-label" for="a">First?</label><div class="select__control"><input id="a" role="combobox" aria-labelledby="a-label"></div>
+  <div id="react-select-a-listbox" role="listbox"><div role="option" onclick="picked.textContent='a:Other'">Other</div></div>
+  <label id="b-label" for="b">Second?</label><div class="select__control"><input id="b" role="combobox" aria-labelledby="b-label"></div>
+  <div id="react-select-b-listbox" role="listbox"><div role="option" onclick="picked.textContent='b:Other'">Other</div></div>
+  <label id="c-label" for="c">City</label><div class="select__control"><input id="c" role="combobox" aria-labelledby="c-label"></div>
+  <div id="picked"></div>
+  <script>
+    const c = document.getElementById('c');
+    c.addEventListener('input', () => {
+      document.getElementById('react-select-c-listbox')?.remove();
+      const lb = document.createElement('div'); lb.id = 'react-select-c-listbox'; lb.setAttribute('role', 'listbox');
+      for (const o of window.suggest ?? []) { const d = document.createElement('div'); d.setAttribute('role', 'option'); d.textContent = o; d.onclick = () => { picked.textContent = 'c:' + o; }; lb.append(d); }
+      c.closest('.select__control').after(lb);
+    });
+  </script></form>`;
+
+test('M1: combobox option is clicked inside its own listbox', async () => {
+  const page = await inline(twoCombos);
+  const fields = await readFields(page);
+  const { skipped } = await fillFields(page, [{ field: byLabel(fields, 'Second'), value: 'Other' }], { vendor: 'greenhouse' });
+  assert.equal(skipped.length, 0);
+  assert.equal(await page.locator('#picked').textContent(), 'b:Other');
+  await page.close();
+});
+
+test('M2: empty-options combobox only accepts a suggestion containing the typed value', async () => {
+  const page = await inline(twoCombos);
+  const fields = await readFields(page);
+  const city = byLabel(fields, 'City');
+  assert.deepEqual(city.options, []);
+  await page.evaluate(() => { window.suggest = ['Paris, France']; });
+  assert.equal((await fillFields(page, [{ field: city, value: 'Kochi' }], { vendor: 'greenhouse' })).skipped.length, 1);
+  assert.equal(await page.locator('#picked').textContent(), '');
+  await page.locator('#c').fill('');
+  await page.evaluate(() => { window.suggest = ['Paris, France', 'Kochi, Kerala, India']; });
+  assert.equal((await fillFields(page, [{ field: city, value: 'kochi' }], { vendor: 'greenhouse' })).skipped.length, 0);
+  assert.equal(await page.locator('#picked').textContent(), 'c:Kochi, Kerala, India');
+  await page.close();
+});
+
+test('M3: success text while the form is still present is not success', async () => {
+  const page = await inline('<p>Thank you for applying!</p><form><input name="x"><button>Submit</button></form>');
+  assert.equal(await detectSuccess(page, 'greenhouse'), false);
+  await page.close();
+});
+
+test('M4: CSS-hidden fields skipped; a bad field fails fast into skipped', async () => {
+  const page = await inline(`<form><div style="display:none"><label for="h">Hidden Q</label><input id="h" required></div>
+    <label for="v">Visible Q</label><input id="v" required></form>`);
+  const fields = await readFields(page);
+  assert.deepEqual(fields.map((f) => f.label), ['Visible Q']);
+  const t0 = Date.now();
+  const { skipped } = await fillFields(page, [{ field: { type: 'text', label: 'gone', locator: page.locator('#nope') }, value: 'x' }], {});
+  assert.equal(skipped.length, 1);
+  assert.ok(Date.now() - t0 < 8000, 'per-field timeout');
+  await page.close();
+});

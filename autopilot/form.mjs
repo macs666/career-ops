@@ -27,13 +27,27 @@ function scanPage() {
     return parts.join(' > ');
   };
   const holdsControl = (el) => el.matches('input,select,textarea') || el.querySelector('input,select,textarea');
-  const preceding = (el) => {
-    let best = null;
-    for (const c of document.querySelectorAll('label, legend, .application-label')) {
-      if (holdsControl(c) || !txt(c)) continue;
-      if (c.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) best = c; else break;
+  const used = new Set(); // label elements already claimed by an earlier field
+  // A candidate question label for el: has text, no control, not claimed, not a label for another control.
+  const usable = (c, ids) => txt(c) && !holdsControl(c) && !used.has(c)
+    && !(c.tagName === 'LABEL' && c.htmlFor && !ids.includes(c.htmlFor));
+  // own: ids a label may point at and still be this field's; skip: option labels inside a group.
+  const preceding = (el, own = [el.id], skip = []) => {
+    // Nearest text block before el inside its own field container (stops at another field's control).
+    for (let n = el; n.parentElement && n.parentElement !== document.body; n = n.parentElement) {
+      for (let s = n.previousElementSibling; s; s = s.previousElementSibling) {
+        if (holdsControl(s)) return null;
+        if (s.tagName === 'LABEL' && s.htmlFor && skip.includes(s.htmlFor)) continue;
+        if (usable(s, own)) return s;
+      }
     }
-    return best;
+    return null;
+  };
+  const groupLabel = (el) => {
+    const group = el.closest('[role=group][aria-labelledby], fieldset');
+    const gl = group && (group.tagName === 'FIELDSET'
+      ? group.querySelector('legend') : document.getElementById(group.getAttribute('aria-labelledby')));
+    return gl && txt(gl) ? gl : null;
   };
   const labelEl = (el) => {
     const key = el.id || el.getAttribute('name');
@@ -49,17 +63,11 @@ function scanPage() {
     const wrap = el.closest('label');
     const wl = wrap && (wrap.querySelector('.application-label') ?? wrap);
     if (wl && txt(wl) && !GENERIC.test(txt(wl))) return wl;
-    const group = el.closest('[role=group][aria-labelledby], fieldset');
-    const gl = group && (group.tagName === 'FIELDSET'
-      ? group.querySelector('legend') : document.getElementById(group.getAttribute('aria-labelledby')));
-    if (gl && txt(gl)) return gl;
-    return preceding(el);
+    return groupLabel(el) ?? preceding(el);
   };
   const clean = (s) => s.replace(/\s*[*✱]+\s*$/, '').trim();
-  const labelOf = (el) => {
-    const l = labelEl(el);
-    return clean(l ? txt(l) : el.getAttribute('aria-label') ?? '');
-  };
+  const labelOf = (el, l) => clean(l ? txt(l) : el.getAttribute('aria-label') ?? '');
+  const vis = (n) => !!n && (n.checkVisibility ? n.checkVisibility({ visibilityProperty: true }) : n.getClientRects().length > 0);
   const isRequired = (el, l) => el.required || el.getAttribute('aria-required') === 'true'
     || !!(l && (l.querySelector('.required') || /required/i.test(l.className) || /[*✱]\s*$/.test(txt(l))));
 
@@ -71,8 +79,15 @@ function scanPage() {
     if (el.tagName === 'INPUT' && ['hidden', 'submit', 'button', 'reset', 'image', 'search'].includes(t)) continue;
     if (el.getAttribute('aria-hidden') === 'true' || el.disabled) continue;
     if (el.closest('[role=listbox]')) continue;
-    const l = labelEl(el);
-    const base = { label: labelOf(el), name: el.getAttribute('name') || el.id || '', required: isRequired(el, l) };
+    // Skip CSS-hidden fields; file/radio/checkbox inputs are often hidden behind a visible wrapper.
+    if (!vis(el) && !(['file', 'radio', 'checkbox'].includes(t) && vis(el.parentElement))) continue;
+    const group = (el.type === 'radio' || el.type === 'checkbox') && el.name
+      ? [...document.querySelectorAll(`input[name="${el.name.replace(/"/g, '\\"')}"]`)] : [el];
+    const isGroup = group.length > 1;
+    if (isGroup && seenGroups.has(el.name)) continue;
+    const l = isGroup ? null : labelEl(el);
+    if (l) used.add(l);
+    const base = { label: labelOf(el, l), name: el.getAttribute('name') || el.id || '', required: isRequired(el, l) };
 
     // Ashby yes/no: a hidden checkbox behind a group of toggle buttons.
     const toggles = el.type === 'checkbox' && el.closest('[role=group]')?.querySelectorAll('button[aria-pressed]');
@@ -81,15 +96,16 @@ function scanPage() {
       out.push({ ...base, type: 'radio', options: choices.map((c) => c.label), choices, selector: sel(el) });
       continue;
     }
-    if (el.type === 'radio' || el.type === 'checkbox') {
-      const group = el.name ? [...document.querySelectorAll(`input[name="${el.name.replace(/"/g, '\\"')}"]`)] : [el];
-      if (el.type === 'checkbox' && group.length === 1) {
-        out.push({ ...base, type: 'checkbox', selector: sel(el) });
-        continue;
-      }
-      if (seenGroups.has(el.name)) continue;
+    if (el.type === 'checkbox' && !isGroup) {
+      out.push({ ...base, type: 'checkbox', selector: sel(el) });
+      continue;
+    }
+    if (isGroup || el.type === 'radio') {
       seenGroups.add(el.name);
-      const gl = preceding(el);
+      const forName = el.name && document.querySelector(`label[for="${el.name.replace(/"/g, '\\"')}"]`);
+      const gl = groupLabel(el) ?? (forName && usable(forName, [el.name]) ? forName : null)
+        ?? preceding(el, [el.name], group.map((o) => o.id).filter(Boolean));
+      if (gl) used.add(gl);
       const choices = group.map((o) => {
         const ol = o.id && document.querySelector(`label[for="${o.id.replace(/"/g, '\\"')}"]`) || o.closest('label');
         return { label: clean(txt(ol)) || o.value, selector: sel(o) };
@@ -162,17 +178,18 @@ export function mapToOption(answer, options) {
 }
 
 const CONTACT = [
-  [/\bfirst name\b|\bgiven name\b/, (c) => c.form_first_name],
-  [/\blast name\b|\bsurname\b|\bfamily name\b/, (c) => c.form_last_name],
-  [/^(full )?name$/, (c) => c.full_name],
+  [/^(legal |preferred )?(first|given) name$/, (c) => c.form_first_name],
+  [/^(legal )?(last name|surname|family name)$/, (c) => c.form_last_name],
+  [/^(full |legal |full legal )?name$/, (c) => c.full_name],
   [/^e-?mail( address)?$/, (c) => c.email],
   [/^(phone|mobile|telephone)( number)?$/, (c) => c.phone],
-  [/linkedin/, (c) => c.linkedin],
-  [/github/, (c) => c.github && (/^https?:\/\//.test(c.github) ? c.github : `https://${c.github}`)],
+  [/^linkedin( profile)?( url)?$/, (c) => c.linkedin],
+  [/^github( url| profile)?$/, (c) => c.github && (/^https?:\/\//.test(c.github) ? c.github : `https://${c.github}`)],
   [/^(portfolio|website|personal website)( url)?$/, (c) => c.portfolio_url],
   [/^(current )?location( \(city\))?$|^city$/, (c) => c.location],
 ];
-const CONSENT_RE = /consent|acknowledg|agree|privacy|i confirm|certify|accurate/i;
+// Only policy/data acknowledgements; "I confirm I have 5 years of X" is a factual claim, not consent.
+const CONSENT_RE = /privacy|terms|policy|data (processing|protection)|gdpr|information (provided|submitted) is (true|accurate|correct)/i;
 const RESUME_RE = /resume|\bcv\b/i;
 
 function contactValue(label, candidate) {
@@ -191,22 +208,23 @@ export async function resolveFields(fields, ctx) {
   const resolved = [];
   const unresolved = [];
 
+  const seen = new Map();
+  for (const f of fields) if (f.label) seen.set(norm(f.label), (seen.get(norm(f.label)) ?? 0) + 1);
+
   for (const field of fields) {
     const done = (value, via, extra = {}) => resolved.push({ field, value, via, ...extra });
     const { label, type } = field;
+    // Two fields with one label: we cannot tell which question is which, so hold both.
+    if (label && seen.get(norm(label)) > 1) { unresolved.push(field); continue; }
     if (type === 'file') {
       if (RESUME_RE.test(label) && cvPdfPath) done(cvPdfPath, 'resume');
       else if (field.required) unresolved.push(field);
       continue;
     }
     const contact = contactValue(label, candidate);
-    if (contact && type !== 'radio' && type !== 'checkbox') {
+    if (contact && !['radio', 'checkbox', 'textarea'].includes(type)) {
       const v = field.options?.length ? mapToOption(contact, field.options) : contact;
       if (v) { done(v, 'profile'); continue; }
-    }
-    if (type === 'checkbox' && !field.options && field.required && CONSENT_RE.test(label) && !isLegalQuestion(label)) {
-      done(true, 'consent');
-      continue;
     }
     const hit = label ? await matchQuestion(bank, label, { classify }) : null;
     if (hit) {
@@ -221,6 +239,9 @@ export async function resolveFields(fields, ctx) {
         done(String(hit.entry.answer), hit.via, extra);
         continue;
       }
+    } else if (type === 'checkbox' && !field.options && field.required && CONSENT_RE.test(label) && !isLegalQuestion(label)) {
+      done(true, 'consent');
+      continue;
     } else if (type === 'textarea' && field.required && label && !isLegalQuestion(label)) {
       // ponytail: optional textareas are not drafted (left blank) to save Claude calls and fabrication risk.
       const text = await draft({ question: label, reportPath });
@@ -231,16 +252,22 @@ export async function resolveFields(fields, ctx) {
   return { resolved, unresolved };
 }
 
+const T = { timeout: 5000 };
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 async function fillCombobox(page, field, value) {
-  await field.locator.click({ timeout: 5000 });
+  await field.locator.click(T);
   // react-select rebuilds its DOM per keystroke: type one char at a time through the lazy locator.
   for (const ch of value) {
-    await field.locator.pressSequentially(ch);
+    await field.locator.pressSequentially(ch, T);
     await page.waitForTimeout(100);
   }
-  const opts = page.getByRole('option');
-  const exact = page.getByRole('option', { name: value, exact: true });
-  const target = field.options?.length ? exact : opts.first();
+  const lbId = await field.locator.evaluate((el) => el.getAttribute('aria-controls') || `react-select-${el.id}-listbox`, null, T);
+  const opts = page.locator(`[id="${lbId.replace(/"/g, '\\"')}"] [role=option]`);
+  // Known options: exact text. Async suggestions (location): only one that contains what we typed.
+  const target = field.options?.length
+    ? opts.filter({ hasText: new RegExp(`^\\s*${reEsc(value)}\\s*$`) })
+    : opts.filter({ hasText: new RegExp(reEsc(value), 'i') });
   await target.first().click({ timeout: 3000 });
 }
 
@@ -250,16 +277,16 @@ export async function fillFields(page, resolved, { vendor } = {}) {
     const { field, value } = item;
     if (vendor === 'lever' && (field.type === 'radio' || field.type === 'checkbox')) { skipped.push(item); continue; }
     try {
-      if (field.type === 'text' || field.type === 'textarea') await field.locator.fill(String(value));
-      else if (field.type === 'file') await field.locator.setInputFiles(value);
+      if (field.type === 'text' || field.type === 'textarea') await field.locator.fill(String(value), T);
+      else if (field.type === 'file') await field.locator.setInputFiles(value, T);
       else if (field.type === 'select' && field.combobox) await fillCombobox(page, field, String(value));
-      else if (field.type === 'select') await field.locator.selectOption({ label: String(value) });
-      else if (field.type === 'checkbox' && !field.choices) await field.locator.setChecked(Boolean(value));
+      else if (field.type === 'select') await field.locator.selectOption({ label: String(value) }, T);
+      else if (field.type === 'checkbox' && !field.choices) await field.locator.setChecked(Boolean(value), T);
       else if (field.choices) {
         const choice = field.choices.find((c) => c.label === value);
         if (!choice) throw new Error('no such option');
-        const isInput = await choice.locator.evaluate((el) => el.tagName === 'INPUT');
-        if (isInput) await choice.locator.check(); else await choice.locator.click();
+        const isInput = await choice.locator.evaluate((el) => el.tagName === 'INPUT', null, T);
+        if (isInput) await choice.locator.check(T); else await choice.locator.click(T);
       } else throw new Error(`cannot fill ${field.type}`);
     } catch {
       await page.keyboard.press('Escape').catch(() => {});
@@ -273,6 +300,8 @@ const SUCCESS_RE = /thank you for applying|application (has been )?(submitted|re
 
 export async function detectSuccess(page, vendor) {
   if (vendor === 'greenhouse' && page.url().includes('/confirmation')) return true;
+  // Success text alone is not enough while the application form is still on the page.
+  if (await page.locator('form').count() > 0) return false;
   const text = await page.locator('body').innerText().catch(() => '');
   return SUCCESS_RE.test(text);
 }
