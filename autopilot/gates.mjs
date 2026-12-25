@@ -14,8 +14,9 @@ function hasOnlyRestriction(text) {
     const words = m[1].split(/\s+/);
     for (let n = 1; n <= words.length; n++) {
       const t = words.slice(-n).join(' ').replace(/^the\s+/i, '');
-      if (t.length === 2 && (t !== t.toUpperCase() || TECH_ACRONYMS.has(t))) continue; // bare ISO code: uppercase, not "IT"/"AI"
-      if (REGIONS.has(t.toLowerCase()) || isCountryKeyword(t)) return true;
+      if (REGIONS.has(t.toLowerCase())) return true; // regions and region codes: any case ("eu only")
+      if (t.length === 2 && (t !== t.toUpperCase() || TECH_ACRONYMS.has(t))) continue; // bare ISO country code: uppercase, not "IT"/"AI"
+      if (isCountryKeyword(t)) return true;
     }
   }
   return false;
