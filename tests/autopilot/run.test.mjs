@@ -653,3 +653,20 @@ test('evaluate prompt carries the screened, guarded JD so the evaluator need not
   assert.match(prompt, /<posting>\nBackend Engineer\nGo, remote anywhere \n<\/posting>/);
   assert.match(prompt, /instead of WebFetch/);
 });
+
+test('triage screens up to 60 per run; evaluations stay capped at 15', async () => {
+  const kinds = { triage: 0, evaluate: 0 };
+  const { d } = fakes({
+    readPipeline: () => pipeline(70),
+    briefReady: () => true,
+    runClaude: async ({ kind, prompt }) => {
+      kinds[kind] = (kinds[kind] ?? 0) + 1;
+      const url = prompt.match(/jobs\/(\d+)/)[1];
+      if (kind === 'triage') return { ok: true, text: `TRIAGE: PASS | Acme | E | 4.0/5 | r`, limitHit: false };
+      return { ok: true, text: ENVELOPE.replace('jobs/1', `jobs/${url}`), limitHit: false };
+    },
+  });
+  await runScheduled({}, d);
+  assert.equal(kinds.triage, 60);
+  assert.equal(kinds.evaluate, 15);
+});

@@ -36,6 +36,7 @@ import { applyJob, formUrl, labelOf, stripReaskPrefix } from './apply-job.mjs';
 import * as form from './form.mjs';
 
 const MAX_EVALS = 15;
+const MAX_SCREEN = 60; // triage is cheap (~10 s): screen wider than we evaluate
 const LOCK_STALE_MS = 6 * 3600e3;
 const PDF_MISSING = 'Resume PDF missing';
 const LOCK = 'data/autopilot/run.lock';
@@ -304,7 +305,7 @@ async function evaluateQueue(ctx, tmp) {
     .filter((p) => p && /^https?:\/\//i.test(p.url));
   let ready = [];
   for (const item of items) {
-    if (ready.length >= MAX_EVALS) break; // screen lazily: the rest wait for the next run
+    if (ready.length >= (dryRun || !d.briefReady() ? MAX_EVALS : MAX_SCREEN)) break; // screen lazily: the rest wait for the next run
     const s = await screen(item, ctx, tmp);
     if (s.ok) { ready.push({ ...item, pipelineUrl: item.url, url: s.url, jdText: s.jdText }); continue; }
     d.log(`skip ${item.url}: ${s.why}`);
