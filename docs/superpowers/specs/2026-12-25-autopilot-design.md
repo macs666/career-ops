@@ -73,7 +73,7 @@ Build 1 also defines the Sheet and the Google auth that Build 2 reuses.
 3. Evaluate (existing `oferta` via headless Claude), producing a report, tracker TSV and tailored PDF.
 4. **Gates.** All must pass, otherwise the job is tracked as `Evaluated` with the reason:
    - score ≥ 4.0
-   - location is remote with no country/region restriction (per JD and form). An unclear location ("Remote (EMEA)", "US time zones", no location given) **fails** this gate. The autopilot ignores the office preferences in `config/profile.yml`; those stay for manual applications.
+   - location is remote with no country/region restriction, or remote within India (added 2026-12-30) (per JD and form). An unclear location ("Remote (EMEA)", "US time zones", no location given) **fails** this gate. The autopilot ignores the office preferences in `config/profile.yml`; those stay for manual applications.
    - company not applied to in the last 90 days, and not blacklisted
    - fewer than 10 submissions today
 5. Detect the ATS from the apply URL.

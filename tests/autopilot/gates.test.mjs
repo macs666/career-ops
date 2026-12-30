@@ -62,3 +62,12 @@ test('I3: missing tracker rows fail closed; dailyCap overrides the default cap',
   assert.match(evaluateGates(job, { ...ctx, dailyCap: 2 }).reasons[0], /daily cap of 2/);
   assert.match(evaluateGates(job, { ...ctx, submittedToday: 0, dailyCap: 0 }).reasons[0], /daily cap of 0/);
 });
+
+test('remote within India passes (the candidate lives there); other single-country remote still fails', () => {
+  for (const t of ['India · Remote', 'Remote - India', 'Remote (India)']) assert.equal(isRemoteAnywhere(t), true, t);
+  assert.equal(isRemoteAnywhere('Remote', 'Remote, anywhere in India.'), true);
+  assert.equal(isRemoteAnywhere('Remote', 'This role is India only.'), true);
+  assert.equal(isRemoteAnywhere('Remote', 'Candidates must be based in India.'), true);
+  for (const t of ['Remote - United States', 'Bangalore, India', 'India · Hybrid']) assert.equal(isRemoteAnywhere(t), false, t);
+  assert.equal(isRemoteAnywhere('Remote', 'Candidates must be based in the United States.'), false);
+});

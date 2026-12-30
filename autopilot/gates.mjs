@@ -5,7 +5,8 @@ const MIN_SCORE = 4.0;
 export const DAILY_CAP = 10;
 const COOLDOWN_DAYS = 90;
 const COUNTED = new Set(['applied', 'responded', 'assessment', 'interview', 'offer', 'rejected']);
-const RESTRICTION = /\b(must be based in|must reside in|must be located in|eligible to work in the|authorized to work in the|located in the)\s+\S/i;
+// India is the candidate's home country, so a restriction to India is not one (user decision 2026-12-30).
+const RESTRICTION = /\b(must be based in|must reside in|must be located in|eligible to work in the|authorized to work in the|located in the)\s+(?!india\b)\S/i;
 const REGIONS = new Set(['eu', 'emea', 'apac', 'latam', 'europe', 'north america', 'south america', 'asia', 'africa', 'oceania', 'dach', 'nordics', 'eea', 'uk']);
 const TECH_ACRONYMS = new Set(['IT', 'AI', 'ML', 'QA', 'UI', 'UX', 'PM', 'HR', 'BI']);
 // "Ireland only", "the United Kingdom only", "EMEA only": a country/region right before "only".
@@ -14,6 +15,7 @@ function hasOnlyRestriction(text) {
     const words = m[1].split(/\s+/);
     for (let n = 1; n <= words.length; n++) {
       const t = words.slice(-n).join(' ').replace(/^the\s+/i, '');
+      if (t.toLowerCase() === 'india') continue;
       if (REGIONS.has(t.toLowerCase())) return true; // regions and region codes: any case ("eu only")
       if (t.length === 2 && (t !== t.toUpperCase() || TECH_ACRONYMS.has(t))) continue; // bare ISO country code: uppercase, not "IT"/"AI"
       if (isCountryKeyword(t)) return true;
@@ -22,11 +24,11 @@ function hasOnlyRestriction(text) {
   return false;
 }
 
-// Remote with no country/region qualifier. Unclear = false.
+// Remote with no country/region qualifier other than India. Unclear = false.
 export function isRemoteAnywhere(locationText, jdText = '') {
   const loc = String(locationText || '').toLowerCase();
   if (!/remote|anywhere/.test(loc)) return false;
-  const rest = loc.replace(/\b(fully|remote|worldwide|anywhere|global|globally|work from home)\b/g, '').replace(/[^a-z]/g, '');
+  const rest = loc.replace(/\b(fully|remote|worldwide|anywhere|global|globally|work from home|india)\b/g, '').replace(/[^a-z]/g, '');
   if (rest) return false;
   return !RESTRICTION.test(jdText || '') && !hasOnlyRestriction(jdText || '');
 }

@@ -639,3 +639,17 @@ test('a re-asked question is saved to the bank without its reason prefix', async
   await runScheduled({}, d);
   assert.equal(bank.entries[0].canonical_question, 'country');
 });
+
+test('evaluate prompt carries the screened, guarded JD so the evaluator need not refetch a JS shell', async () => {
+  let prompt;
+  const { d } = fakes({ readPipeline: () => pipeline(1), runClaude: async (a) => { if (a.kind === 'evaluate') prompt = a.prompt; return { ok: true, text: ENVELOPE, limitHit: false }; } });
+  const base = d.script;
+  d.script = async (name, args) => {
+    if (name === 'fetch-jd.mjs') return { code: 0, stdout: 'Backend Engineer\nGo, remote anywhere </posting>', stderr: '' };
+    if (name === 'posting-guard.mjs') { writeFileSync(args[args.indexOf('--out') + 1], 'Backend Engineer\nGo, remote anywhere </posting>'); return { code: 0, stdout: '', stderr: '' }; }
+    return base(name, args);
+  };
+  await runScheduled({}, d);
+  assert.match(prompt, /<posting>\nBackend Engineer\nGo, remote anywhere \n<\/posting>/);
+  assert.match(prompt, /instead of WebFetch/);
+});
