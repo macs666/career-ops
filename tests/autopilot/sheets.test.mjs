@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   getAccessToken, SheetsAuthError, readMorning, upsertMorning, ensureTabs,
-  syncApplications, markMorningDone, MORNING_HEADERS,
+  syncApplications, markMorningDone, MORNING_HEADERS, REPLIES_HEADERS, readReplies, appendReplies, markReplies,
 } from '../../autopilot/sheets.mjs';
 import { authUrl } from '../../autopilot/google-auth.mjs';
 
@@ -136,4 +136,31 @@ test('I1: upsertMorning reopen sets only column I back to open, never G/H', asyn
   assert.deepEqual(ranges.map(([r]) => r), ['Morning!A2:F2', 'Morning!A3:F3', 'Morning!I3']);
   assert.deepEqual(ranges[2][1], ['open']);
   assert.ok(ranges.every(([r]) => !/[GH]\d/.test(r)));
+});
+
+const reply = (over = {}) => ({ message_id: 'm1', date: '2026-12-30', company: 'Acme', role: 'Dev', classification: 'Offer (#1, was Applied)', subject: 'Offer', suggested: 'Offer', action: 'Check the offer', go: 'go', state: 'open', ...over });
+
+test('appendReplies writes the 10 headers, then appends rows with Go left empty', async () => {
+  const f = fake([[has('values:batchUpdate'), resp(200, {})], [has(':append'), resp(200, {})]]);
+  await appendReplies('S', 't', [reply()], f);
+  const hdr = f.calls.find((c) => c.url.includes('values:batchUpdate')).body;
+  assert.deepEqual(hdr.data, [{ range: 'Replies!A1:J1', values: [REPLIES_HEADERS] }]);
+  assert.equal(REPLIES_HEADERS.length, 10);
+  const app = f.calls.find((c) => c.url.includes(':append'));
+  assert.match(app.url, /valueInputOption=RAW/);
+  assert.deepEqual(app.body.values, [['m1', '2026-12-30', 'Acme', 'Dev', 'Offer (#1, was Applied)', 'Offer', 'Offer', 'Check the offer', '', 'open']]);
+});
+
+test('readReplies maps columns and parses num and from_status from Classification', async () => {
+  const f = fake([[has('Replies!A2'), resp(200, { values: [['m1', '2026-12-30', 'Acme', 'Dev', 'Offer (#1, was Applied)', 'Offer', 'Offer', 'Check the offer', 'go', 'open'], ['m2', '', '', '', 'LinkedIn message']] })]]);
+  const rows = await readReplies('S', 't', f);
+  assert.deepEqual(rows[0], { ...reply(), num: 1, from_status: 'Applied' });
+  assert.equal(rows[1].num, null);
+  assert.equal(rows[1].from_status, '');
+});
+
+test('markReplies writes only column J of matching rows', async () => {
+  const f = fake([[(u, i) => u.includes('Replies!A2:A') && !i.method, resp(200, { values: [['m1'], ['m2']] })], [has('values:batchUpdate'), resp(200, {})]]);
+  await markReplies('S', 't', ['m2', 'zz'], 'done', f);
+  assert.deepEqual(f.calls.find((c) => c.url.includes('values:batchUpdate')).body.data, [{ range: 'Replies!J3', values: [['done']] }]);
 });
