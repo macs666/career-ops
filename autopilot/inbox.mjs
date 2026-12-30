@@ -11,6 +11,8 @@ const FORWARD = {
 const SUGGEST = { Rejected: 'Rejected', Interview: 'Interview', Offer: 'Offer', 'Auto-confirmation': 'Applied', 'Need Action': 'Assessment', Responded: 'Responded' };
 const ACTION = { Interview: 'Book the interview', 'Need Action': 'Complete the assessment', Offer: 'Check the offer', Rejected: 'None', 'Auto-confirmation': 'None' };
 const LINKEDIN_MSG = /sent you a message|inmail|new message/i;
+// Jobs he never sent: their mail is marketing or alerts, except the receipt for one he just submitted himself.
+const NOT_APPLIED = new Set(['evaluated', 'skip', 'discarded']);
 
 export function decide(candidates, apps) {
   const auto = [];
@@ -35,13 +37,15 @@ export function decide(candidates, apps) {
     if (type === 'Noise' || !m || m.signals?.includes('no-match')) continue;
     const app = m.application_num != null ? byNum.get(m.application_num) : null;
     if (!app) {
-      // ambiguous or company-wide: show it, change nothing
-      rows.push({ ...base(c), company: m.company_hint ?? '', role: '', classification: type, suggested: '', action: ACTION[type] ?? 'Reply to the recruiter', state: 'open' });
+      // ambiguous or company-wide: show it only when the keywords say what it is; change nothing
+      if (type !== 'Unknown') rows.push({ ...base(c), company: m.company_hint ?? '', role: '', classification: type, suggested: '', action: ACTION[type] ?? 'Reply to the recruiter', state: 'open' });
       continue;
     }
     const status = String(app.status ?? '').trim();
     const fwd = FORWARD[type];
     const clear = m.confidence === 'high' || m.confidence === 'medium';
+    if (NOT_APPLIED.has(status.toLowerCase()) && type !== 'Auto-confirmation') continue;
+    if (type === 'Unknown' && !clear) continue;
     const row = { ...base(c), company: app.company, role: app.role, classification: `${type} (#${app.num}, was ${status})` };
     if (fwd && clear && fwd.from.includes(status.toLowerCase())) {
       auto.push({ num: app.num, from: status, to: fwd.to, message_id: c.message_id, on: row.date });

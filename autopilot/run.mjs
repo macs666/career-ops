@@ -31,6 +31,8 @@ import { addAnswer, isLegalQuestion, loadBank, normalizeQuestion, saveBank } fro
 import { DAILY_CAP, evaluateGates, isRemoteAnywhere } from './gates.mjs';
 import { runClaude } from './claude.mjs';
 import * as sheets from './sheets.mjs';
+import * as gmail from './gmail.mjs';
+import { decide } from './inbox.mjs';
 import { loadState, saveState } from './state.mjs';
 import { applyJob, formUrl, labelOf, stripReaskPrefix } from './apply-job.mjs';
 import * as form from './form.mjs';
@@ -191,6 +193,52 @@ async function ingestMorning(rows, ctx) {
 // Held jobs whose every unresolved question now has an answer (bank or job-specific), whenever it arrived,
 // plus jobs held for a missing PDF (re-gated every run until one exists). A fill failure is never retried:
 // its verify row may already have sent the user to apply by hand.
+// Step 2b (Build 2). Replies `go` rows first, then new Gmail. Fails soft: the apply part of the run continues.
+const INBOX_MAX = 200;
+const SEEN_MAX = 2000;
+const DAY = 86400;
+async function inboxStep(ctx, sheet) {
+  const { d, state, dryRun } = ctx;
+  const apps = d.readTracker();
+  if (!apps) { d.log('inbox: tracker unreadable, skipping'); return; }
+  state.inbox ??= { lastRun: '', seen: [] };
+
+  for (const r of await d.sheets.readReplies(sheet.id, sheet.token)) {
+    if (r.go.trim().toLowerCase() !== 'go' || r.state !== 'open' || !r.suggested || r.num == null) continue;
+    if (dryRun) { d.log(`dry run: would set #${r.num} ${r.from_status} → ${r.suggested} (Replies go)`); continue; }
+    const res = await d.script('set-status.mjs', ['--row', String(r.num), r.suggested, '--expect-status', r.from_status]);
+    if (res.code !== 0) d.log(`inbox: #${r.num} not changed: ${tail(res.stderr || res.stdout)}`);
+    await d.sheets.markReplies(sheet.id, sheet.token, [r.message_id], res.code === 0 ? 'done' : 'skipped');
+  }
+
+  const nowSec = Math.floor(d.now().getTime() / 1000);
+  const afterEpoch = state.inbox.lastRun ? Math.floor(Date.parse(state.inbox.lastRun) / 1000) - DAY : nowSec - 30 * DAY;
+  const seen = new Set(state.inbox.seen);
+  const ids = (await d.gmail.list(sheet.token, { afterEpoch, max: INBOX_MAX })).filter((id) => !seen.has(id));
+  const candidates = [];
+  for (const id of ids) candidates.push(await d.gmail.get(sheet.token, id));
+  const { auto, rows } = decide(candidates, apps);
+
+  if (dryRun) {
+    for (const r of rows) d.log(`dry run: inbox ${r.state} [${r.classification}] ${r.company}: ${String(r.subject).slice(0, 100)}`);
+    d.log(`dry run: inbox read ${ids.length} new message(s), nothing written`);
+    return;
+  }
+  for (const a of auto) {
+    const res = await d.script('set-status.mjs', ['--row', String(a.num), a.to, '--note', `gmail ${a.message_id}`, '--expect-status', a.from, '--on', a.on]);
+    if (res.code !== 0) {
+      d.log(`inbox: #${a.num} ${a.from} → ${a.to} not applied: ${tail(res.stderr || res.stdout)}`);
+      const row = rows.find((r) => r.message_id === a.message_id);
+      if (row) Object.assign(row, { state: 'open', action: 'Check this reply' });
+    }
+  }
+  await d.sheets.appendReplies(sheet.id, sheet.token, rows);
+  state.inbox.seen = [...state.inbox.seen, ...ids].slice(-SEEN_MAX);
+  state.inbox.lastRun = d.now().toISOString();
+  d.saveState(state);
+  d.log(`inbox: ${ids.length} new message(s), ${auto.length} status change(s), ${rows.length} Replies row(s)`);
+}
+
 function requeueHeld(state, bank) {
   const known = (n, label) => {
     const q = normalizeQuestion(label);
@@ -473,6 +521,7 @@ export function runScheduled({ dryRun = false, maxSubmit = DAILY_CAP } = {}, d) 
       if (sheet) {
         try { await ingestMorning(await d.sheets.readMorning(sheet.id, sheet.token), { ...ctx, sheet }); }
         catch (e) { d.log(`morning ingest failed: ${e.message}`); }
+        try { await inboxStep(ctx, sheet); } catch (e) { d.log(`inbox failed: ${e.message}`); }
       }
       const requeue = requeueHeld(state, ctx.bank);
 
@@ -648,7 +697,10 @@ export function defaultDeps() {
       ensureTabs: sheets.ensureTabs, syncApplications: sheets.syncApplications, readMorning: sheets.readMorning,
       upsertMorning: sheets.upsertMorning,
       markMorningDone: (id, token, ids, value) => sheets.markMorningDone(id, token, ids, fetch, value),
+      readReplies: sheets.readReplies, appendReplies: sheets.appendReplies,
+      markReplies: (id, token, ids, value) => sheets.markReplies(id, token, ids, value),
     },
+    gmail: { list: (token, opts) => gmail.listMessageIds(token, opts), get: (token, id) => gmail.getCandidate(token, id) },
     script: nodeScript(codeRoot, dataRoot),
     commandOf: (pid) => { try { return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }); } catch { return ''; } },
     // Same file and matching as scan admission (company name, or a domain-scoped row against the URL).

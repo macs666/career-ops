@@ -3,19 +3,28 @@
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
 const BODY_MAX = 4000;
 
-async function get(token, url, fetchImpl) {
-  const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error(`gmail API ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  return res.json();
+// Gmail meters "query cost" per user per minute; back-to-back reads hit it. Wait out the window, then give up.
+const RETRY_WAITS_MS = [5000, 20000, 60000];
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function get(token, url, fetchImpl, { sleep = sleepMs } = {}) {
+  for (let i = 0; ; i++) {
+    const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (res.ok) return res.json();
+    const text = await res.text();
+    const quota = res.status === 429 || (res.status === 403 && /quota exceeded|ratelimitexceeded/i.test(text));
+    if (!quota || i >= RETRY_WAITS_MS.length) throw new Error(`gmail API ${res.status}: ${text.slice(0, 200)}`);
+    await sleep(RETRY_WAITS_MS[i]);
+  }
 }
 
-export async function listMessageIds(token, { afterEpoch, max }, fetchImpl = fetch) {
+export async function listMessageIds(token, { afterEpoch, max }, fetchImpl = fetch, opts) {
   const ids = [];
   let pageToken = '';
   do {
     const q = new URLSearchParams({ q: `after:${afterEpoch}`, maxResults: String(Math.min(100, max)) });
     if (pageToken) q.set('pageToken', pageToken);
-    const r = await get(token, `${API}?${q}`, fetchImpl);
+    const r = await get(token, `${API}?${q}`, fetchImpl, opts);
     for (const m of r.messages ?? []) if (ids.length < max) ids.push(m.id);
     pageToken = r.nextPageToken ?? '';
   } while (pageToken && ids.length < max);
@@ -27,8 +36,8 @@ const findPart = (p, type) => (p.mimeType === type && p.body?.data ? p : (p.part
 const stripHtml = (h) => h.replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ')
   .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&quot;/g, '"');
 
-export async function getCandidate(token, id, fetchImpl = fetch) {
-  const m = await get(token, `${API}/${id}?format=full`, fetchImpl);
+export async function getCandidate(token, id, fetchImpl = fetch, opts) {
+  const m = await get(token, `${API}/${id}?format=full`, fetchImpl, opts);
   const header = (n) => (m.payload?.headers ?? []).find((h) => h.name.toLowerCase() === n.toLowerCase())?.value ?? '';
   const plain = findPart(m.payload ?? {}, 'text/plain');
   const text = plain ? decode(plain) : stripHtml(decode(findPart(m.payload ?? {}, 'text/html')));

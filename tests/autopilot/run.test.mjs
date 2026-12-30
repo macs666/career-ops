@@ -53,7 +53,11 @@ function fakes(over = {}) {
       readMorning: async () => [],
       upsertMorning: async (id, t, rows) => { calls.upsert.push(...rows); },
       markMorningDone: async (id, t, ids, value = 'done') => { calls.done.push(...ids.map((i) => `${i}=${value}`)); },
+      readReplies: async () => [],
+      appendReplies: async (id, t, rows) => { calls.replies = [...(calls.replies ?? []), ...rows]; },
+      markReplies: async (id, t, ids, value) => { calls.marked = [...(calls.marked ?? []), ...ids.map((i) => `${i}=${value}`)]; },
     },
+    gmail: { list: async () => [], get: async () => { throw new Error('no mail'); } },
     script: async (name, args) => {
       calls.scripts.push([name, ...args]);
       if (name === 'check-liveness.mjs') return { code: 0, stdout: `✅ active      ${args.at(-1)}\n`, stderr: '' };
@@ -669,4 +673,59 @@ test('triage screens up to 60 per run; evaluations stay capped at 15', async () 
   await runScheduled({}, d);
   assert.equal(kinds.triage, 60);
   assert.equal(kinds.evaluate, 15);
+});
+
+// ---- inbox watcher ----
+const ACME_APPLIED = [{ num: 1, company: 'Acme', role: 'Backend Engineer', status: 'Applied', notes: '' }];
+const REJECTION = { message_id: 'g1', from: 'Acme <jobs@acme.com>', subject: 'Your application to Acme', body_snippet: 'Unfortunately, we will not be moving forward with your Backend Engineer application.', received_at: '2026-12-29T09:00:00.000Z' };
+function inboxFakes(over = {}) {
+  const state = { jobs: {}, submittedByDay: {} };
+  const got = [];
+  const f = fakes({
+    readPipeline: () => pipeline(0), readTracker: () => ACME_APPLIED, loadState: () => state,
+    gmail: { list: async () => ['g1'], get: async (t, id) => { got.push(id); return REJECTION; } },
+    ...over,
+  });
+  return { ...f, state, got };
+}
+const setStatusCalls = (calls) => calls.scripts.filter((s) => s[0] === 'set-status.mjs');
+
+test('inbox: a clear rejection sets Rejected with expect-status and adds an auto Replies row', async () => {
+  const { d, calls, state } = inboxFakes();
+  assert.equal(await runScheduled({}, d), 0);
+  assert.deepEqual(setStatusCalls(calls), [['set-status.mjs', '--row', '1', 'Rejected', '--note', 'gmail g1', '--expect-status', 'Applied', '--on', '2026-12-29']]);
+  assert.equal(calls.replies.length, 1);
+  assert.equal(calls.replies[0].state, 'auto');
+  assert.ok(state.inbox.seen.includes('g1'));
+  assert.ok(state.inbox.lastRun);
+});
+
+test('inbox: a message already seen is not fetched again', async () => {
+  const { d, got, state } = inboxFakes();
+  state.inbox = { lastRun: '2026-12-28T00:00:00.000Z', seen: ['g1'] };
+  await runScheduled({}, d);
+  assert.deepEqual(got, []);
+});
+
+test('inbox: dry run changes no status and writes no Replies rows', async () => {
+  const { d, calls } = inboxFakes();
+  await runScheduled({ dryRun: true }, d);
+  assert.deepEqual(setStatusCalls(calls), []);
+  assert.equal(calls.replies, undefined);
+});
+
+test('inbox: a Gmail failure is logged and the run still finishes', async () => {
+  const { d, calls } = inboxFakes({ gmail: { list: async () => { throw new Error('gmail API 403: insufficientPermissions'); }, get: async () => ({}) } });
+  assert.equal(await runScheduled({}, d), 0);
+  assert.ok(calls.logs.some((l) => /inbox/.test(l) && /403/.test(l)));
+  assert.ok(calls.logs.includes('run done'));
+});
+
+test('inbox: a go row whose status changed meanwhile is marked skipped', async () => {
+  const { d, calls } = inboxFakes({ gmail: { list: async () => [], get: async () => ({}) } });
+  d.sheets.readReplies = async () => [{ message_id: 'g9', go: 'Go', state: 'open', suggested: 'Offer', num: 1, from_status: 'Interview' }];
+  d.script = async (name, args) => { calls.scripts.push([name, ...args]); return { code: name === 'set-status.mjs' ? 1 : 0, stdout: '', stderr: 'status-changed' }; };
+  await runScheduled({}, d);
+  assert.deepEqual(setStatusCalls(calls)[0], ['set-status.mjs', '--row', '1', 'Offer', '--expect-status', 'Interview']);
+  assert.deepEqual(calls.marked, ['g9=skipped']);
 });

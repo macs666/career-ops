@@ -46,3 +46,16 @@ test('Gmail API error rejects with status', async () => {
   const f = async () => resp(403, { error: { message: 'insufficientPermissions' } });
   await assert.rejects(listMessageIds('t', { afterEpoch: 1, max: 5 }, f), /gmail API 403/);
 });
+
+test('a quota 403 or 429 is retried after a wait, then succeeds', async () => {
+  let n = 0;
+  const waits = [];
+  const f = async () => (++n === 1 ? resp(403, { error: { message: 'Quota exceeded for quota metric' } }) : n === 2 ? resp(429, { error: { message: 'rateLimitExceeded' } }) : resp(200, { messages: [{ id: 'a' }] }));
+  assert.deepEqual(await listMessageIds('t', { afterEpoch: 1, max: 5 }, f, { sleep: async (ms) => waits.push(ms) }), ['a']);
+  assert.equal(waits.length, 2);
+});
+
+test('quota errors give up after the last wait', async () => {
+  const f = async () => resp(429, { error: { message: 'rateLimitExceeded' } });
+  await assert.rejects(getCandidate('t', 'm', f, { sleep: async () => {} }), /gmail API 429/);
+});

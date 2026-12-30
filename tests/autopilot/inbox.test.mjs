@@ -51,3 +51,20 @@ test('LinkedIn message gets a row; other LinkedIn mail and job alerts get nothin
   assert.equal(r.rows[0].suggested, '');
   assert.equal(r.rows[0].action, 'Reply on LinkedIn');
 });
+
+test('mail about a job never applied to gets no row (marketing from an Evaluated company)', () => {
+  const r = decide([mail('e1', 'Globex <news@globex.com>', 'Globex product news', 'See what Globex shipped this month, including an online test of our new API.')], APPS);
+  assert.deepEqual(r, { auto: [], rows: [] });
+});
+
+test('an Unknown email with no single clear job gets no row', () => {
+  const r = decide([mail('u1', 'Someone via beBee <noreply@notification.bebee.com>', 'Engineer roles near you', 'Backend Engineer, Platform Engineer, Staff Engineer openings')], APPS);
+  assert.deepEqual(r.rows, []);
+});
+
+test('an Unknown reply about an applied job still gets an open row', () => {
+  const r = decide([mail('u2', 'Sam at Acme <sam@acme.com>', 'Quick question', 'Hi Muhammed, are you free to talk about Acme this week?')], APPS);
+  assert.equal(r.rows.length, 1);
+  assert.equal(r.rows[0].state, 'open');
+  assert.equal(r.rows[0].action, 'Reply to the recruiter');
+});
