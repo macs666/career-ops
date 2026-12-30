@@ -22,7 +22,7 @@ export async function listMessageIds(token, { afterEpoch, max }, fetchImpl = fet
   const ids = [];
   let pageToken = '';
   do {
-    const q = new URLSearchParams({ q: `after:${afterEpoch}`, maxResults: String(Math.min(100, max)) });
+    const q = new URLSearchParams({ q: `after:${afterEpoch} -in:sent -category:promotions`, maxResults: String(Math.min(100, max)) });
     if (pageToken) q.set('pageToken', pageToken);
     const r = await get(token, `${API}?${q}`, fetchImpl, opts);
     for (const m of r.messages ?? []) if (ids.length < max) ids.push(m.id);

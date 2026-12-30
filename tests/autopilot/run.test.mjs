@@ -724,8 +724,38 @@ test('inbox: a Gmail failure is logged and the run still finishes', async () => 
 test('inbox: a go row whose status changed meanwhile is marked skipped', async () => {
   const { d, calls } = inboxFakes({ gmail: { list: async () => [], get: async () => ({}) } });
   d.sheets.readReplies = async () => [{ message_id: 'g9', go: 'Go', state: 'open', suggested: 'Offer', num: 1, from_status: 'Interview' }];
-  d.script = async (name, args) => { calls.scripts.push([name, ...args]); return { code: name === 'set-status.mjs' ? 1 : 0, stdout: '', stderr: 'status-changed' }; };
+  d.script = async (name, args) => { calls.scripts.push([name, ...args]); return { code: name === 'set-status.mjs' ? 1 : 0, stdout: JSON.stringify({ code: 'status-changed' }), stderr: '' }; };
   await runScheduled({}, d);
-  assert.deepEqual(setStatusCalls(calls)[0], ['set-status.mjs', '--row', '1', 'Offer', '--expect-status', 'Interview']);
+  assert.deepEqual(setStatusCalls(calls)[0], ['set-status.mjs', '--row', '1', 'Offer', '--expect-status', 'Interview', '--note', 'gmail g9', '--json']);
   assert.deepEqual(calls.marked, ['g9=skipped']);
+});
+
+test('inbox: a go row that fails for another reason (lock) stays open for the next run', async () => {
+  const { d, calls } = inboxFakes({ gmail: { list: async () => [], get: async () => ({}) } });
+  d.sheets.readReplies = async () => [{ message_id: 'g9', go: 'go', state: 'open', suggested: 'Offer', num: 1, from_status: 'Interview' }];
+  d.script = async (name, args) => { calls.scripts.push([name, ...args]); return { code: name === 'set-status.mjs' ? 1 : 0, stdout: JSON.stringify({ code: 'lock-timeout' }), stderr: '' }; };
+  await runScheduled({}, d);
+  assert.equal(calls.marked, undefined);
+});
+
+test('inbox: more unseen mail than the cap fetches 200 and keeps the window for the rest', async () => {
+  const ids = Array.from({ length: 250 }, (_, i) => `x${i}`);
+  const { d, got, state } = inboxFakes({ gmail: { list: async () => ids, get: async (t, id) => { got.push(id); return { ...REJECTION, message_id: id, body_snippet: 'hello' }; } } });
+  state.inbox = { lastRun: '2026-12-20T00:00:00.000Z', seen: [] };
+  await runScheduled({}, d);
+  assert.equal(got.length, 200);
+  assert.equal(state.inbox.lastRun, '2026-12-20T00:00:00.000Z');
+  assert.equal(state.inbox.seen.length, 200);
+});
+
+test('inbox: one unreadable message is skipped, the rest are processed', async () => {
+  const { d, state } = inboxFakes({ gmail: { list: async () => ['bad', 'g1'], get: async (t, id) => { if (id === 'bad') throw new Error('gmail API 404: not found'); return REJECTION; } } });
+  await runScheduled({}, d);
+  assert.deepEqual(state.inbox.seen, ['g1']);
+});
+
+test('inbox: a missing Gmail permission logs the re-auth hint', async () => {
+  const { d, calls } = inboxFakes({ gmail: { list: async () => { throw new Error('gmail API 403: {"error":{"message":"Request had insufficient authentication scopes."}}'); }, get: async () => ({}) } });
+  await runScheduled({}, d);
+  assert.ok(calls.logs.some((l) => /inbox/.test(l) && /google-auth\.mjs/.test(l)));
 });

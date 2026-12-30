@@ -68,3 +68,19 @@ test('an Unknown reply about an applied job still gets an open row', () => {
   assert.equal(r.rows[0].state, 'open');
   assert.equal(r.rows[0].action, 'Reply to the recruiter');
 });
+
+// ---- final-review fixes ----
+test('"unfortunately" in an Interview-stage email never auto-rejects', () => {
+  const r = decide([mail('f1', 'Jane <jane@initech.com>', 'Staff Engineer interview at Initech', 'Unfortunately the panel is out sick; can we reschedule your Staff Engineer interview at Initech?')], APPS);
+  assert.deepEqual(r.auto, []);
+});
+
+test('a newsletter naming the company in its body never auto-rejects', () => {
+  const r = decide([mail('f2', 'Tech Weekly <news@techweekly.example>', 'This week in tech', 'Acme raised prices. Unfortunately for rivals, Acme keeps winning.')], APPS);
+  assert.deepEqual(r.auto, []);
+});
+
+test('a receipt for a different role at the same company does not mark the tracked role Applied', () => {
+  const r = decide([mail('f3', 'Globex <no-reply@globex.com>', 'Thank you for applying', 'Thank you for applying for the Senior Product Designer role at Globex.')], APPS);
+  assert.deepEqual(r.auto, []);
+});

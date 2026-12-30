@@ -2,11 +2,14 @@
 // Auto-applies only a clear forward move on exactly one matched job; everything else waits in Replies for `go`.
 import { classifyReply, matchCandidates, extractDomain } from '../reply-matcher.mjs';
 
-// type → { to, from: statuses it may move forward from }. Offer is deliberately absent: it always waits.
+// type → { to, from: statuses it may move forward from, sure: match strong enough to act unattended }.
+// Offer is absent: it always waits. Nothing auto-moves out of Interview: a reschedule saying "unfortunately" reads as a rejection.
+const sender = (m) => m.signals?.includes('sender-domain');
 const FORWARD = {
-  Rejected: { to: 'Rejected', from: ['applied', 'responded', 'assessment', 'interview'] },
-  Interview: { to: 'Interview', from: ['applied', 'responded', 'assessment'] },
-  'Auto-confirmation': { to: 'Applied', from: ['evaluated'] },
+  Rejected: { to: 'Rejected', from: ['applied', 'responded', 'assessment'], sure: (m) => sender(m) || m.confidence === 'high' },
+  Interview: { to: 'Interview', from: ['applied', 'responded', 'assessment'], sure: (m) => m.confidence === 'high' || m.confidence === 'medium' },
+  // a role match is required: a receipt for another role at the same company must not close this one
+  'Auto-confirmation': { to: 'Applied', from: ['evaluated'], sure: (m) => m.confidence === 'high' && m.signals?.includes('role-title') },
 };
 const SUGGEST = { Rejected: 'Rejected', Interview: 'Interview', Offer: 'Offer', 'Auto-confirmation': 'Applied', 'Need Action': 'Assessment', Responded: 'Responded' };
 const ACTION = { Interview: 'Book the interview', 'Need Action': 'Complete the assessment', Offer: 'Check the offer', Rejected: 'None', 'Auto-confirmation': 'None' };
@@ -47,7 +50,7 @@ export function decide(candidates, apps) {
     if (NOT_APPLIED.has(status.toLowerCase()) && type !== 'Auto-confirmation') continue;
     if (type === 'Unknown' && !clear) continue;
     const row = { ...base(c), company: app.company, role: app.role, classification: `${type} (#${app.num}, was ${status})` };
-    if (fwd && clear && fwd.from.includes(status.toLowerCase())) {
+    if (fwd && fwd.sure(m) && fwd.from.includes(status.toLowerCase())) {
       auto.push({ num: app.num, from: status, to: fwd.to, message_id: c.message_id, on: row.date });
       rows.push({ ...row, suggested: fwd.to, action: 'None, already updated', state: 'auto' });
     } else {

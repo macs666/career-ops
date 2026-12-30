@@ -14,7 +14,7 @@ test('listMessageIds sends after: query and stops at max across pages', async ()
       : resp(200, { messages: [{ id: 'a' }, { id: 'b' }], nextPageToken: 'p2' });
   };
   assert.deepEqual(await listMessageIds('t', { afterEpoch: 1700000000, max: 3 }, f), ['a', 'b', 'c']);
-  assert.match(decodeURIComponent(urls[0]), /q=after:1700000000/);
+  assert.match(decodeURIComponent(urls[0].replace(/\+/g, ' ')), /q=after:1700000000 -in:sent -category:promotions/);
   assert.equal(urls.length, 2);
 });
 

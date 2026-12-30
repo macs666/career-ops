@@ -195,6 +195,7 @@ async function ingestMorning(rows, ctx) {
 // its verify row may already have sent the user to apply by hand.
 // Step 2b (Build 2). Replies `go` rows first, then new Gmail. Fails soft: the apply part of the run continues.
 const INBOX_MAX = 200;
+const LIST_MAX = 1000;
 const SEEN_MAX = 2000;
 const DAY = 86400;
 async function inboxStep(ctx, sheet) {
@@ -206,17 +207,26 @@ async function inboxStep(ctx, sheet) {
   for (const r of await d.sheets.readReplies(sheet.id, sheet.token)) {
     if (r.go.trim().toLowerCase() !== 'go' || r.state !== 'open' || !r.suggested || r.num == null) continue;
     if (dryRun) { d.log(`dry run: would set #${r.num} ${r.from_status} → ${r.suggested} (Replies go)`); continue; }
-    const res = await d.script('set-status.mjs', ['--row', String(r.num), r.suggested, '--expect-status', r.from_status]);
-    if (res.code !== 0) d.log(`inbox: #${r.num} not changed: ${tail(res.stderr || res.stdout)}`);
-    await d.sheets.markReplies(sheet.id, sheet.token, [r.message_id], res.code === 0 ? 'done' : 'skipped');
+    const res = await d.script('set-status.mjs', ['--row', String(r.num), r.suggested, '--expect-status', r.from_status, '--note', `gmail ${r.message_id}`, '--json']);
+    let code = '';
+    try { code = JSON.parse(res.stdout).code ?? ''; } catch { /* no structured result */ }
+    if (res.code !== 0) d.log(`inbox: #${r.num} not changed (${code || 'error'}): ${tail(res.stderr || res.stdout)}`);
+    // skipped only when the status really moved meanwhile; a lock or other error leaves the go for the next run
+    if (res.code === 0 || code === 'status-changed') await d.sheets.markReplies(sheet.id, sheet.token, [r.message_id], res.code === 0 ? 'done' : 'skipped');
   }
 
   const nowSec = Math.floor(d.now().getTime() / 1000);
   const afterEpoch = state.inbox.lastRun ? Math.floor(Date.parse(state.inbox.lastRun) / 1000) - DAY : nowSec - 30 * DAY;
   const seen = new Set(state.inbox.seen);
-  const ids = (await d.gmail.list(sheet.token, { afterEpoch, max: INBOX_MAX })).filter((id) => !seen.has(id));
+  // List past the seen ones; fetch at most INBOX_MAX. When more are left, keep the window so the next run reads them.
+  const unseen = (await d.gmail.list(sheet.token, { afterEpoch, max: LIST_MAX })).filter((id) => !seen.has(id));
+  const capped = unseen.length > INBOX_MAX;
   const candidates = [];
-  for (const id of ids) candidates.push(await d.gmail.get(sheet.token, id));
+  const ids = [];
+  for (const id of unseen.slice(0, INBOX_MAX)) {
+    try { candidates.push(await d.gmail.get(sheet.token, id)); ids.push(id); }
+    catch (e) { d.log(`inbox: message ${id} skipped: ${e.message.slice(0, 120)}`); } // not marked seen: retried next run
+  }
   const { auto, rows } = decide(candidates, apps);
 
   if (dryRun) {
@@ -234,9 +244,9 @@ async function inboxStep(ctx, sheet) {
   }
   await d.sheets.appendReplies(sheet.id, sheet.token, rows);
   state.inbox.seen = [...state.inbox.seen, ...ids].slice(-SEEN_MAX);
-  state.inbox.lastRun = d.now().toISOString();
+  if (!capped) state.inbox.lastRun = d.now().toISOString();
   d.saveState(state);
-  d.log(`inbox: ${ids.length} new message(s), ${auto.length} status change(s), ${rows.length} Replies row(s)`);
+  d.log(`inbox: ${ids.length} new message(s)${capped ? ` (${unseen.length - INBOX_MAX} left for next run)` : ''}, ${auto.length} status change(s), ${rows.length} Replies row(s)`);
 }
 
 function requeueHeld(state, bank) {
@@ -521,7 +531,7 @@ export function runScheduled({ dryRun = false, maxSubmit = DAILY_CAP } = {}, d) 
       if (sheet) {
         try { await ingestMorning(await d.sheets.readMorning(sheet.id, sheet.token), { ...ctx, sheet }); }
         catch (e) { d.log(`morning ingest failed: ${e.message}`); }
-        try { await inboxStep(ctx, sheet); } catch (e) { d.log(`inbox failed: ${e.message}`); }
+        try { await inboxStep(ctx, sheet); } catch (e) { d.log(`inbox failed${/gmail API 40[13]/.test(e.message) && !/quota|ratelimit/i.test(e.message) ? ' (auth: re-run autopilot/google-auth.mjs)' : ''}: ${e.message}`); }
       }
       const requeue = requeueHeld(state, ctx.bank);
 
